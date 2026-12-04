@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.25] - 2026-12-04
+
+This release includes the changes from 0.6.24, which did not produce release artifacts.
+
+### Added
+
+- Add `compare-tsrs` to compare normalized diagnostics and report execution failures from pinned TypeScript compilers.
+- Add `check-tsrs` to verify that a Bun install root declares and locks the pinned tsrs dependencies and that the installed native compiler reports the expected version.
+
+### Changed
+
+- Read the `run-heavy-check` slot count from `~/.config/develop-tools/heavy-check-slot.json` in the OS account home. Default to one slot when the file is absent or unreadable, and reject invalid settings. Record FIFO wait in milliseconds and the one-minute load average at admission in `wait.jsonl`. When the state directory is unsafe, report the reason, path, and how to choose a valid location.
+- Validate generated Rust cache inputs and use pinned `taiki-e/install-action` v2.90.12 in the generated Rust CI.
+- Use neutral names in shipped test fixtures and batch Git object-type checks for CHANGELOG commit links.
+
+### Fixed
+
+- Stop the resolver when its temporary directory path is empty instead of expanding the cleanup to `/*`.
+- Use a portable success command in the two-slot heavy-check integration test so it runs on Linux and macOS.
+
 ## [0.6.24] - 2026-12-04
 
 ### Added

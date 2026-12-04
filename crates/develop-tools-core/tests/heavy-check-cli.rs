@@ -211,7 +211,7 @@ fn configured_second_slot_runs_while_the_legacy_slot_is_held() {
         .arg(support::harness_executable())
         .arg("--cli-fixture")
         .arg(home.path())
-        .args(["real", "--", "/bin/true"]);
+        .args(["real", "--", "/bin/sh", "-c", "exit 0"]);
     let mut child = supervisor::spawn(&mut command).unwrap();
     let completed = wait_for_child(&mut child);
     // Release the fixture lock and reap even on the single-slot implementation.

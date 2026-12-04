@@ -44,12 +44,29 @@ The resolver needs `curl`, `tar`, `jq` and `sha256sum` or `shasum`. In GitHub Ac
 | `check-staged-adr` | Check the structure of staged architecture decision records and their numbers against the ADR numbering contract in the staged `.develop-tools.json`. |
 | `inspect-adr` | Inspect all working-tree ADRs, including numbering, archives, the template and the README index. |
 | `run-heavy-check` | Serialize heavy checks for the current account while preserving payload arguments and standard input. |
+| `check-tsrs` | Verify the pinned tsrs supply in a Bun install root. |
+| `compare-tsrs` | Compare the normalized diagnostics of two pinned TypeScript compilers. |
 | `develop-secrets` | Build development secret files from secret references or standard input without printing the values. |
 | `release` | Advance the declared version files, fast-forward `main` and create a local tag. `release push` publishes them. |
 | `check-release-version` | Before a push, check that the release tag matches the declared version files. |
 | `archive-changelog` | Move older months of `CHANGELOG.md` out of the file and into Git history. |
 
 Run a binary with `--help` for its options.
+
+## Compare TypeScript diagnostics
+
+After a frozen Bun install, run `./resolve ci check-tsrs <install-root>` from the repository root. The binary checks the manifest and lockfile against its embedded pin and confirms the installed native compiler starts with the expected version.
+
+Run both compilers on the same prepared inputs. Use the same project, working directory and checking options, including `--noEmit --pretty false`. Supply absolute paths to the fixed compilers, and use compatibility mode for tsrs. When the project uses incremental checking, give each compiler its own build-info file.
+
+```sh
+./resolve ci compare-tsrs --repo-root "$PWD" --cwd packages/ui-check \
+  --expect clean --timeout-ms 30000 \
+  --tsc "$TSC_BIN" -p tsconfig.json --noEmit --pretty false \
+  --tsrs "$TSRS_BIN" -p tsconfig.json --noEmit --pretty false --fast false
+```
+
+Use `--expect diagnostics` for a negative fixture. Both compilers must then exit with a recognized diagnostic status and produce a nonempty, matching set. `clean` requires exit 0 and no diagnostics from either compiler. JSON records both raw exit statuses, signals, failure reasons and the diagnostics missing from or added by tsrs. File diagnostics compare code, repository-relative path and one-based line. Global diagnostics have their own tag. Execution failures, unparseable output and known setup errors fail the comparison.
 
 ## Inspect all ADRs
 

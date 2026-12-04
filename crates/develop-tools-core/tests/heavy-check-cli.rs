@@ -84,6 +84,160 @@ fn read_events(mut read: UnixStream) -> Vec<serde_json::Value> {
         .collect()
 }
 
+fn configure_admission(home: &std::path::Path, slots: u8) {
+    let config = home.join(".config/develop-tools");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(
+        config.join("heavy-check-slot.json"),
+        serde_json::json!({"slots": slots}).to_string(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn an_unreadable_config_falls_back_to_one_slot() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    // Root can read a mode-000 file, so this fixture needs an unprivileged account.
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let home = support::fixture();
+    configure_admission(home.path(), 2);
+    let config = home
+        .path()
+        .join(".config/develop-tools/heavy-check-slot.json");
+    std::fs::set_permissions(config, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let output = fixture_cli(home.path(), false)
+        .args(["--", "/bin/echo", "payload"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"payload\n");
+    assert!(
+        !home
+            .path()
+            .join(".cache/develop-tools/heavy-check/slot-2.lock")
+            .exists()
+    );
+}
+
+#[test]
+fn invalid_slot_values_stop_before_the_payload() {
+    let home = support::fixture();
+    configure_admission(home.path(), 0);
+    let output = fixture_cli(home.path(), false)
+        .args(["--", "/bin/echo", "unexpected payload"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(75));
+    assert!(output.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("tests not run"));
+}
+
+#[test]
+fn config_symlink_is_unavailable_instead_of_legacy_admission() {
+    let home = support::fixture();
+    let config = home.path().join(".config/develop-tools");
+    std::fs::create_dir_all(&config).unwrap();
+    std::os::unix::fs::symlink("missing.json", config.join("heavy-check-slot.json")).unwrap();
+    let mut command = fixture_cli(home.path(), false);
+    let output = supervisor::spawn(command.args(["--", "/bin/echo", "unexpected payload"]))
+        .unwrap()
+        .wait_with_output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(75));
+    assert!(output.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("tests not run"));
+}
+
+#[test]
+fn high_or_unreadable_load_does_not_block_and_is_recorded() {
+    for (load, expected) in [
+        ("90", serde_json::json!(90.0)),
+        ("invalid", serde_json::Value::Null),
+    ] {
+        let home = support::fixture();
+        configure_admission(home.path(), 1);
+        std::fs::write(home.path().join("load1"), load).unwrap();
+        let mut command = support::harness_command();
+        command
+            .arg("--cli-fixture")
+            .arg(home.path())
+            .args(["controlled-load", "--", "/bin/echo", "payload"])
+            .env("GITHUB_ACTIONS", "false")
+            .process_group(0)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = supervisor::spawn(&mut command).unwrap();
+        let completed = wait_for_child(&mut child);
+        if completed.is_none() {
+            unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
+        }
+        let output = child.wait_with_output().unwrap();
+        assert!(
+            completed.is_some_and(|status| status.success()),
+            "load {load} prevented admission: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(output.stdout, b"payload\n");
+        let log = std::fs::read_to_string(
+            home.path()
+                .join(".cache/develop-tools/heavy-check/wait.jsonl"),
+        )
+        .unwrap();
+        let event: serde_json::Value = serde_json::from_str(&log).unwrap();
+        assert_eq!(event["load1"], expected);
+        assert!(event["lockWaitMs"].is_u64());
+    }
+}
+
+#[test]
+fn configured_second_slot_runs_while_the_legacy_slot_is_held() {
+    let home = support::fixture();
+    configure_admission(home.path(), 2);
+    let source = support::Source {
+        account: home.path().into(),
+        home: None,
+    };
+    let state = state::prepare(&source, &StateLayout::default(), &NativeFilesystem).unwrap();
+    assert_eq!(
+        unsafe { libc::flock(state.slot().as_raw_fd(), libc::LOCK_EX) },
+        0
+    );
+    let mut command = fixture_cli(home.path(), false);
+    command
+        .args(["--"])
+        .arg(support::harness_executable())
+        .arg("--cli-fixture")
+        .arg(home.path())
+        .args(["real", "--", "/bin/true"]);
+    let mut child = supervisor::spawn(&mut command).unwrap();
+    let completed = wait_for_child(&mut child);
+    // Release the fixture lock and reap even on the single-slot implementation.
+    drop(state);
+    if completed.is_none() && wait_for_child(&mut child).is_none() {
+        unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
+    }
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        completed.is_some_and(|status| status.success()),
+        "second slot did not run while the first was held: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn wait_for_child(child: &mut std::process::Child) -> Option<std::process::ExitStatus> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    while std::time::Instant::now() < deadline {
+        if let Some(status) = child.try_wait().unwrap() {
+            return Some(status);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    None
+}
+
 #[test]
 fn heartbeat_is_stderr_only_and_stops_on_acquire() {
     let home = support::fixture();
@@ -190,6 +344,66 @@ fn headless_context_isolated_even_when_account_root_writable() {
             .join(".cache/develop-tools/heavy-check/slot.lock")
             .is_file()
     );
+}
+
+#[test]
+fn headless_state_refusal_reports_the_reason_and_a_safe_next_action() {
+    use std::fs;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let root = support::fixture();
+    let physical = support::directory(&root.path().join("physical"));
+    let alias = root.path().join("alias");
+    symlink(&physical, &alias).unwrap();
+    let home = support::directory(&physical.join("home"));
+    let output_for = |home: &std::path::Path| {
+        cli(false)
+            .env("HOME", home)
+            .args([
+                "--executor-context=headless-sandbox",
+                "--",
+                "/bin/echo",
+                "body",
+            ])
+            .output()
+            .unwrap()
+    };
+    let unsafe_mode = support::directory(&physical.join("shared"));
+    fs::set_permissions(&unsafe_mode, fs::Permissions::from_mode(0o1777)).unwrap();
+    let shared_home = support::directory(&unsafe_mode.join("home"));
+
+    for (home, component, code, action) in [
+        (
+            alias.join("home"),
+            alias,
+            "state_ancestor_symlink",
+            "use a physical path with no symlink components",
+        ),
+        (
+            shared_home,
+            unsafe_mode,
+            "state_ancestor_writable",
+            "use a private directory outside group- or other-writable ancestors",
+        ),
+    ] {
+        let output = output_for(&home);
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(output.status.code(), Some(75), "{stderr}");
+        assert!(output.stdout.is_empty(), "{stderr}");
+        let diagnostic = stderr
+            .lines()
+            .find(|line| line.contains(code))
+            .unwrap_or_else(|| panic!("{stderr}"));
+        assert!(diagnostic.contains(&format!("{component:?}")), "{stderr}");
+        assert!(diagnostic.contains(action), "{stderr}");
+        assert!(diagnostic.contains("set HOME"), "{stderr}");
+        assert!(stderr.contains("tests not run"), "{stderr}");
+        assert!(!stderr.contains(&home.display().to_string()), "{stderr}");
+    }
+
+    let output = output_for(&home);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(output.stdout, b"body\n");
 }
 
 #[test]
@@ -318,6 +532,16 @@ fn public_argv_stdin_and_help_are_transparent() {
         .wait_with_output()
         .unwrap();
         assert!(output.status.success());
+        if arg == "--help" {
+            let help = String::from_utf8_lossy(&output.stdout);
+            for text in [
+                "~/.config/develop-tools/heavy-check-slot.json",
+                "~/.cache/develop-tools/heavy-check/wait.jsonl",
+                "load is recorded only",
+            ] {
+                assert!(help.contains(text), "{help}");
+            }
+        }
         assert!(!home.path().join(".cache").exists());
     }
     let executable = support::harness_command().get_program().to_owned();

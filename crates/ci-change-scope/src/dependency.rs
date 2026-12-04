@@ -3,9 +3,15 @@
 use std::{
     collections::BTreeSet,
     fs,
+    io::ErrorKind,
     path::{Component, Path, PathBuf},
 };
 
+use develop_tools_core::{
+    bun_version,
+    develop_tools_manifest::{RustCi, RustCiJob, ci_declaration},
+    rust_ci,
+};
 use serde_json::Value;
 
 #[derive(Clone, Copy)]
@@ -49,10 +55,6 @@ const EXECUTION_CONFIGS: &[(ConfigPattern, ConfigProof)] = &[
     (ConfigPattern::Name("bunfig.toml"), ConfigProof::Unsupported),
     (ConfigPattern::Name(".npmrc"), ConfigProof::Unsupported),
     (ConfigPattern::CargoConfig, ConfigProof::Unsupported),
-    (
-        ConfigPattern::NamePrefix("rust-toolchain"),
-        ConfigProof::Unsupported,
-    ),
     (
         ConfigPattern::NamePrefixSuffix("tsconfig", ".json"),
         ConfigProof::Unsupported,
@@ -141,6 +143,11 @@ fn job_field(key: &str, value: &yaml_serde::Value) -> bool {
     }
 }
 
+const BUN_ENV_TEMPLATE: &str = ".env.tpl";
+// This release only auto-loads the documented dotenv names. Explicit loads
+// still have to pass the command and source proof below.
+const PROVEN_BUN_VERSION: &str = "1.4.5";
+const BUN_CONFIG: &str = "bunfig.toml";
 const GENERATED_CHECKOUT: &str = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1";
 
 fn generated_checkout_with(step: &yaml_serde::Value, value: &yaml_serde::Value) -> bool {
@@ -153,6 +160,189 @@ fn generated_checkout_with(step: &yaml_serde::Value, value: &yaml_serde::Value) 
                     .and_then(yaml_serde::Value::as_bool)
                     == Some(false)
         })
+}
+
+fn prove_rust_steps(
+    tree: &Tree<'_>,
+    discovered: &mut BTreeSet<String>,
+    name: &str,
+    steps: &[yaml_serde::Value],
+    rust: &RustCi,
+    job: Option<&RustCiJob>,
+) -> Result<(), String> {
+    let mut generated = format!("      - uses: {GENERATED_CHECKOUT}\n        with:\n");
+    if rust.fetch_history {
+        generated.push_str("          fetch-depth: 0\n");
+    }
+    generated.push_str("          persist-credentials: false\n");
+    rust_ci::push_steps(&mut generated, rust, job);
+    let expected: Vec<yaml_serde::Value> =
+        yaml_serde::from_str(&generated).map_err(|error| error.to_string())?;
+    let mismatch = steps
+        .iter()
+        .zip(&expected)
+        .position(|(actual, expected)| actual != expected)
+        .or_else(|| (steps.len() != expected.len()).then(|| steps.len().min(expected.len())));
+    if let Some(index) = mismatch {
+        return Err(format!(
+            "unresolved step setting: .github/workflows/ci-develop.yml:{name}:{index}"
+        ));
+    }
+
+    for workspace in &rust.workspaces {
+        prove_rust_inputs(tree, discovered, workspace, rust.test_runner == "nextest")?;
+    }
+    for (index, step) in steps.iter().enumerate() {
+        let Some(run) = step.get("run").and_then(yaml_serde::Value::as_str) else {
+            continue;
+        };
+        if let Some(dir) = step
+            .get("working-directory")
+            .and_then(yaml_serde::Value::as_str)
+        {
+            if !rust.workspaces.iter().any(|workspace| workspace == dir)
+                || !matches!(
+                    run,
+                    rust_ci::RUSTUP_SHOW
+                        | rust_ci::CARGO_FMT
+                        | rust_ci::CARGO_CLIPPY
+                        | rust_ci::CARGO_TEST
+                        | rust_ci::CARGO_NEXTEST
+                )
+            {
+                return Err(format!("unknown generated Rust command: {run}"));
+            }
+        } else {
+            let root_build = rust.workspaces.iter().any(|dir| dir == ".")
+                && run == "cargo build --locked --workspace --bins";
+            let manifest_build = rust.workspaces.iter().any(|dir| {
+                join(dir, "Cargo.toml").is_ok_and(|path| {
+                    run == format!("cargo build --locked --manifest-path {path} --bins")
+                })
+            });
+            if !root_build && !manifest_build {
+                if run.contains('\n') {
+                    return Err("unproven generated Rust toolchain verification script".into());
+                }
+                command(tree, discovered, run, ".", 0)?;
+            }
+        }
+        discovered.insert(format!("{name}:{index}"));
+    }
+    Ok(())
+}
+
+fn prove_rust_inputs(
+    tree: &Tree<'_>,
+    discovered: &mut BTreeSet<String>,
+    workspace: &str,
+    nextest: bool,
+) -> Result<(), String> {
+    for name in ["Cargo.toml", "Cargo.lock"] {
+        let path = join(workspace, name)?;
+        tree.read(&path)?;
+        discovered.insert(format!("cargo:{path}"));
+    }
+    let workspace_prefix = if workspace == "." {
+        String::new()
+    } else {
+        format!("{workspace}/")
+    };
+    for path in tree
+        .files
+        .iter()
+        .filter(|path| path.starts_with(&workspace_prefix) && path.ends_with("/Cargo.toml"))
+    {
+        tree.read(path)?;
+        discovered.insert(format!("cargo:{path}"));
+    }
+    for parent in Path::new(workspace).ancestors() {
+        let dir = if parent.as_os_str().is_empty() {
+            "."
+        } else {
+            parent.to_str().ok_or("non-UTF8 Rust workspace")?
+        };
+        for name in [
+            "rust-toolchain",
+            "rust-toolchain.toml",
+            "rustfmt.toml",
+            ".rustfmt.toml",
+        ] {
+            let path = join(dir, name)?;
+            let Some(contents) = rust_optional_input(tree, &path)? else {
+                continue;
+            };
+            let fixed = if name == "rust-toolchain" {
+                let channel = contents.trim();
+                !channel.is_empty()
+                    && channel
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+            } else if name == "rust-toolchain.toml" {
+                contents.parse::<toml::Table>().ok().is_some_and(|file| {
+                    file.len() == 1
+                        && file
+                            .get("toolchain")
+                            .and_then(toml::Value::as_table)
+                            .is_some_and(|toolchain| {
+                                toolchain
+                                    .get("channel")
+                                    .and_then(toml::Value::as_str)
+                                    .is_some()
+                                    && toolchain.iter().all(|(key, value)| match key.as_str() {
+                                        "channel" | "profile" => value.is_str(),
+                                        "components" | "targets" => {
+                                            value.as_array().is_some_and(|values| {
+                                                values.iter().all(toml::Value::is_str)
+                                            })
+                                        }
+                                        _ => false,
+                                    })
+                            })
+                })
+            } else {
+                false
+            };
+            if !fixed {
+                return Err(format!("unresolved Rust configuration: {path}"));
+            }
+            discovered.insert(format!("config:{path}"));
+        }
+    }
+    if nextest {
+        let path = join(workspace, ".config/nextest.toml")?;
+        if let Some(contents) = rust_optional_input(tree, &path)? {
+            let config: toml::Table = contents
+                .parse()
+                .map_err(|_| format!("invalid nextest configuration: {path}"))?;
+            if config.iter().any(|(key, value)| {
+                key != "profile"
+                    || !value.as_table().is_some_and(|profiles| {
+                        profiles.values().all(|profile| {
+                            profile.as_table().is_some_and(|profile| {
+                                profile
+                                    .iter()
+                                    .all(|(key, value)| key == "fail-fast" && value.is_bool())
+                            })
+                        })
+                    })
+            }) {
+                return Err(format!("unresolved nextest configuration: {path}"));
+            }
+            discovered.insert(format!("config:{path}"));
+        }
+    }
+    Ok(())
+}
+
+fn rust_optional_input(tree: &Tree<'_>, path: &str) -> Result<Option<String>, String> {
+    if tree.files.contains(path) {
+        return tree.read(path).map(Some);
+    }
+    match tree.root.join(path).symlink_metadata() {
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        _ => Err(format!("untracked or unsafe Rust configuration: {path}")),
+    }
 }
 
 fn step_field(step: &yaml_serde::Value, key: &str, value: &yaml_serde::Value) -> bool {
@@ -176,13 +366,12 @@ impl Tree<'_> {
             return Err(format!("untracked or unsafe path: {path}"));
         }
         let full = self.root.join(relative);
-        if full
+        if !full
             .symlink_metadata()
             .map_err(|e| e.to_string())?
-            .file_type()
-            .is_symlink()
+            .is_file()
         {
-            return Err(format!("symlink: {path}"));
+            return Err(format!("non-regular file: {path}"));
         }
         let bytes = fs::read(&full).map_err(|e| e.to_string())?;
         let mut command = develop_tools_core::git(self.root);
@@ -200,9 +389,108 @@ impl Tree<'_> {
         }
         String::from_utf8(bytes).map_err(|_| format!("non-UTF8: {path}"))
     }
+    fn read_version_input(&self, path: &str) -> Result<Option<String>, String> {
+        if path == bun_version::MISE {
+            match self.root.join(".config").symlink_metadata() {
+                Ok(metadata) if metadata.is_dir() => {}
+                Ok(_) => return Err("non-directory Bun version configuration root".into()),
+                Err(error) if error.kind() == ErrorKind::NotFound => {}
+                Err(error) => return Err(error.to_string()),
+            }
+        }
+        match self.root.join(path).symlink_metadata() {
+            Ok(metadata) if metadata.is_file() => {
+                let text = self.read(path)?;
+                if path == bun_version::MISE && !simple_mise_input(&text) {
+                    return Err(format!("unproven legacy Bun version syntax: {path}"));
+                }
+                Ok(Some(text))
+            }
+            Ok(_) => Err(format!("non-regular Bun version input: {path}")),
+            Err(error) if error.kind() == ErrorKind::NotFound && !self.files.contains(path) => {
+                Ok(None)
+            }
+            Err(error) => Err(format!("{path}: {error}")),
+        }
+    }
 }
 
-fn workflow_entries(tree: &Tree<'_>) -> Result<Vec<(String, String, String)>, String> {
+// Both Python tomllib and the Rust resolver interpret this TOML 1.0 subset alike.
+// Keep newer syntax and executable mise declarations out of the proof.
+fn simple_mise_input(text: &str) -> bool {
+    let bare = |value: &str| {
+        !value.is_empty()
+            && value
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+    };
+    text.lines().all(|line| {
+        if !line
+            .bytes()
+            .all(|byte| byte == b'\t' || (b' '..=b'~').contains(&byte))
+        {
+            return false;
+        }
+        let line = line
+            .split('#')
+            .next()
+            .unwrap_or_default()
+            .trim_matches([' ', '\t']);
+        line.is_empty()
+            || line == "[tools]"
+            || line.split_once('=').is_some_and(|(key, value)| {
+                let key = key.trim_matches([' ', '\t']);
+                let value = value.trim_matches([' ', '\t']);
+                bare(key)
+                    && !key.contains('.')
+                    && ['"', '\''].into_iter().any(|quote| {
+                        value
+                            .strip_prefix(quote)
+                            .and_then(|rest| rest.strip_suffix(quote))
+                            .is_some_and(bare)
+                    })
+            })
+    })
+}
+
+fn prove_bun_setup(
+    tree: &Tree<'_>,
+    resolver: &yaml_serde::Value,
+    setup: &yaml_serde::Value,
+) -> Result<String, String> {
+    let exact_resolver = resolver
+        .as_mapping()
+        .is_some_and(|fields| fields.len() == 3)
+        && resolver.get("name").and_then(yaml_serde::Value::as_str) == Some(bun_version::STEP_NAME)
+        && resolver.get("run").and_then(yaml_serde::Value::as_str)
+            == Some(bun_version::legacy_command(true).as_str());
+    let exact_setup = setup.as_mapping().is_some_and(|fields| fields.len() == 2)
+        && setup.get("uses").and_then(yaml_serde::Value::as_str) == Some(bun_version::SETUP_ACTION)
+        && setup
+            .get("with")
+            .and_then(yaml_serde::Value::as_mapping)
+            .is_some_and(|inputs| {
+                inputs.len() == 1
+                    && inputs
+                        .get("bun-version")
+                        .and_then(yaml_serde::Value::as_str)
+                        == Some(bun_version::SETUP_VERSION_INPUT)
+            });
+    if !exact_resolver || !exact_setup {
+        return Err("unresolved generated Bun setup".into());
+    }
+    bun_version::resolve(|path| {
+        tree.read_version_input(path)
+            .map_err(|error| ("bun_version_input_unverified", error))
+    })
+    .map_err(|(code, detail)| format!("{code}: {detail}"))
+}
+
+fn workflow_entries(
+    tree: &Tree<'_>,
+    declaration: &Value,
+    discovered: &mut BTreeSet<String>,
+) -> Result<Vec<(String, String, String)>, String> {
     let workflows: Vec<_> = tree
         .files
         .iter()
@@ -215,6 +503,14 @@ fn workflow_entries(tree: &Tree<'_>) -> Result<Vec<(String, String, String)>, St
     }
     let mut entries = Vec::new();
     let mut standard_seen = false;
+    let mut rust_jobs_seen = BTreeSet::new();
+    let ci = declaration.get("ci").and_then(Value::as_object);
+    let rust = if ci.is_some_and(|ci| ci.contains_key("rust")) {
+        ci_declaration(declaration)?.and_then(|ci| ci.rust)
+    } else {
+        None
+    };
+    let mut standard_bun_version = None;
     for path in workflows {
         let value: yaml_serde::Value = yaml_serde::from_str(&tree.read(path)?)
             .map_err(|e| format!("invalid workflow {path}: {e}"))?;
@@ -288,7 +584,39 @@ fn workflow_entries(tree: &Tree<'_>) -> Result<Vec<(String, String, String)>, St
                 .get("steps")
                 .and_then(yaml_serde::Value::as_sequence)
                 .ok_or_else(|| format!("unknown job: {path}:{name}"))?;
-            for (index, step) in steps.iter().enumerate() {
+            if path.as_str() == ".github/workflows/ci-develop.yml"
+                && let Some(rust) = &rust
+            {
+                let declared_job = rust.jobs.as_ref().and_then(|jobs| {
+                    let suffix = name.strip_prefix("rust-")?;
+                    jobs.iter().find(|job| job.name == suffix)
+                });
+                if (name == "rust" && rust.jobs.is_none()) || declared_job.is_some() {
+                    prove_rust_steps(tree, discovered, name, steps, rust, declared_job)?;
+                    rust_jobs_seen.insert(name.to_owned());
+                    continue;
+                }
+            }
+            let mut indexed_steps = steps.iter().enumerate();
+            while let Some((index, step)) = indexed_steps.next() {
+                if path.as_str() == ".github/workflows/ci-develop.yml"
+                    && name == "bun"
+                    && step.get("id").and_then(yaml_serde::Value::as_str)
+                        == Some(bun_version::STEP_ID)
+                {
+                    if index != 1
+                        || !steps[0]
+                            .get("with")
+                            .is_some_and(|with| generated_checkout_with(&steps[0], with))
+                    {
+                        return Err("generated Bun setup must follow checkout".into());
+                    }
+                    let (setup_index, setup) =
+                        indexed_steps.next().ok_or("missing Bun setup action")?;
+                    standard_bun_version = Some(prove_bun_setup(tree, step, setup)?);
+                    discovered.extend([format!("{name}:{index}"), format!("{name}:{setup_index}")]);
+                    continue;
+                }
                 let fields = step.as_mapping().ok_or("non-mapping step")?;
                 if fields.iter().any(|(key, value)| {
                     !key.as_str().is_some_and(|key| step_field(step, key, value))
@@ -315,7 +643,7 @@ fn workflow_entries(tree: &Tree<'_>) -> Result<Vec<(String, String, String)>, St
                     {
                         return Err(format!("unresolved checkout step: {path}:{name}:{index}"));
                     }
-                    if action.starts_with("./") || !known_action(action) {
+                    if action != GENERATED_CHECKOUT {
                         return Err(format!("unknown action: {action}"));
                     }
                 } else {
@@ -324,24 +652,102 @@ fn workflow_entries(tree: &Tree<'_>) -> Result<Vec<(String, String, String)>, St
             }
         }
     }
-    if !standard_seen || entries.is_empty() {
+    if let Some(rust) = &rust {
+        let required = rust.jobs.as_ref().map_or(1, Vec::len);
+        if rust_jobs_seen.len() != required {
+            return Err("declared Rust job missing".into());
+        }
+    }
+    if !standard_seen || (entries.is_empty() && rust_jobs_seen.is_empty()) {
         return Err("standard CI or heavy entries missing".into());
+    }
+    let proven_bun = standard_bun_version.as_deref() == Some(PROVEN_BUN_VERSION)
+        && !entries.iter().any(|(id, run, _)| {
+            !id.starts_with("bun:")
+                && run
+                    .trim()
+                    .trim_matches('\'')
+                    .split_ascii_whitespace()
+                    .next()
+                    == Some("bun")
+        });
+    if tree.files.contains(BUN_ENV_TEMPLATE) {
+        if !proven_bun {
+            return Err(format!("unproven Bun dotenv template: {BUN_ENV_TEMPLATE}"));
+        }
+        tree.read(BUN_ENV_TEMPLATE)?;
+    }
+    if tree.files.contains(BUN_CONFIG) {
+        if !proven_bun {
+            return Err(format!("unproven Bun version for {BUN_CONFIG}"));
+        }
+        prove_bun_config(tree, discovered)?;
     }
     Ok(entries)
 }
 
-fn known_action(action: &str) -> bool {
-    [
-        "actions/checkout@",
-        "oven-sh/setup-bun@",
-        "Swatinem/rust-cache@",
-    ]
-    .iter()
-    .any(|prefix| {
-        action
-            .strip_prefix(prefix)
-            .is_some_and(|sha| sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit()))
-    })
+fn prove_bun_config(tree: &Tree<'_>, discovered: &mut BTreeSet<String>) -> Result<(), String> {
+    let config: toml::Table = tree
+        .read(BUN_CONFIG)?
+        .parse()
+        .map_err(|e| format!("invalid {BUN_CONFIG}: {e}"))?;
+    for (key, value) in &config {
+        let table = value
+            .as_table()
+            .ok_or_else(|| format!("non-table Bun configuration: {key}"))?;
+        match key.as_str() {
+            "install" => {
+                // The command proof does not allow running an install or loading a scanner.
+                let valid = table.iter().all(|(name, value)| match name.as_str() {
+                    "linker" => value.as_str() == Some("isolated"),
+                    "lockfile" => value.as_table().is_some_and(|lockfile| {
+                        lockfile.len() == 1
+                            && lockfile.get("save").and_then(toml::Value::as_bool) == Some(true)
+                    }),
+                    "security" => value.as_table().is_some_and(|security| {
+                        security.len() == 1
+                            && security.get("scanner").and_then(toml::Value::as_str)
+                                == Some("@socketsecurity/bun-security-scanner")
+                    }),
+                    _ => false,
+                });
+                if !valid {
+                    return Err("unresolved Bun install configuration".into());
+                }
+            }
+            "test" => {
+                if table
+                    .keys()
+                    .any(|key| !matches!(key.as_str(), "preload" | "pathIgnorePatterns"))
+                    || table.get("pathIgnorePatterns").is_some_and(|patterns| {
+                        !patterns.as_array().is_some_and(|patterns| {
+                            patterns
+                                .iter()
+                                .map(toml::Value::as_str)
+                                .eq([Some("docs/reviews"), Some("docs/reviews/**")])
+                        })
+                    })
+                {
+                    return Err("unresolved Bun test configuration".into());
+                }
+                let preload = table
+                    .get("preload")
+                    .and_then(toml::Value::as_array)
+                    .ok_or("unresolved Bun test configuration")?;
+                for value in preload {
+                    let path = value
+                        .as_str()
+                        .filter(|path| static_module_path(path))
+                        .ok_or("unresolved Bun test preload")?;
+                    let path = join(".", path)?;
+                    source(tree, discovered, &path, 0)?;
+                }
+            }
+            _ => return Err(format!("unresolved Bun configuration: {key}")),
+        }
+    }
+    discovered.insert(format!("config:{BUN_CONFIG}"));
+    Ok(())
 }
 
 fn join(dir: &str, path: &str) -> Result<String, String> {
@@ -399,28 +805,63 @@ fn command(
         }
         ["bun", path] if path.ends_with(".ts") || path.ends_with(".js") => {
             let path = join(dir, path)?;
-            entries.insert(format!("source:{path}"));
-            source(tree, &path)
+            source(tree, entries, &path, 0)
         }
         _ => Err(format!("unknown command: {run}")),
     }
 }
 
-fn source(tree: &Tree<'_>, path: &str) -> Result<(), String> {
+fn static_module_path(path: &str) -> bool {
+    path.starts_with("./")
+        && (path.ends_with(".ts") || path.ends_with(".js"))
+        && path
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"/_.-".contains(&byte))
+}
+
+fn source(
+    tree: &Tree<'_>,
+    entries: &mut BTreeSet<String>,
+    path: &str,
+    depth: usize,
+) -> Result<(), String> {
+    if depth > 16 {
+        return Err(format!("recursive source import or depth limit: {path}"));
+    }
     if path.ends_with(".rs") {
         return Err(format!("Rust source requires an adapter parser: {path}"));
     }
-    let source = tree.read(path)?;
-    if source.trim().is_empty() {
+    let entry = format!("source:{path}");
+    if entries.contains(&entry) {
+        return Ok(());
+    }
+    let source_text = tree.read(path)?;
+    if source_text.trim().is_empty() {
         return Err(format!("empty source: {path}"));
     }
     // This first supported source subset is deliberately tiny. Anything outside
     // it needs an adapter extension with a parser before it can be proven safe.
-    for statement in source
+    for statement in source_text
         .lines()
         .map(str::trim)
         .filter(|line| !line.is_empty())
     {
+        let import = statement.strip_prefix("import ").and_then(|value| {
+            value
+                .strip_prefix('\'')
+                .and_then(|value| value.strip_suffix("';"))
+                .or_else(|| {
+                    value
+                        .strip_prefix('"')
+                        .and_then(|value| value.strip_suffix("\";"))
+                })
+        });
+        if let Some(import) = import.filter(|path| static_module_path(path)) {
+            let dir = path.rsplit_once('/').map_or(".", |(dir, _)| dir);
+            let import = join(dir, import)?;
+            self::source(tree, entries, &import, depth + 1)?;
+            continue;
+        }
         if !statement
             .strip_prefix("console.log('")
             .and_then(|rest| rest.strip_suffix("');"))
@@ -433,6 +874,7 @@ fn source(tree: &Tree<'_>, path: &str) -> Result<(), String> {
             return Err(format!("unresolved source read or syntax: {path}"));
         }
     }
+    entries.insert(entry);
     Ok(())
 }
 
@@ -444,9 +886,12 @@ pub fn check(root: &Path, covered: &BTreeSet<String>) -> Result<BTreeSet<String>
         files: tracked(root)?,
     };
     for path in &tree.files {
-        if EXECUTION_CONFIGS.iter().any(|(pattern, proof)| {
-            pattern.matches(path) && matches!(proof, ConfigProof::Unsupported)
-        }) {
+        if path != BUN_ENV_TEMPLATE
+            && path != BUN_CONFIG
+            && EXECUTION_CONFIGS.iter().any(|(pattern, proof)| {
+                pattern.matches(path) && matches!(proof, ConfigProof::Unsupported)
+            })
+        {
             return Err(format!("unresolved execution configuration: {path}"));
         }
     }
@@ -466,11 +911,7 @@ pub fn check(root: &Path, covered: &BTreeSet<String>) -> Result<BTreeSet<String>
     }
     let mut discovered = BTreeSet::new();
     let mut bun_check = false;
-    let mut rust_job_seen = false;
-    for (id, run, dir) in workflow_entries(&tree)? {
-        if id.starts_with("rust:") {
-            rust_job_seen = true;
-        }
+    for (id, run, dir) in workflow_entries(&tree, &declaration, &mut discovered)? {
         if id.starts_with("bun:")
             && run.trim().trim_matches('\'').starts_with("bun run ")
             && !run.contains("ci:install")
@@ -482,9 +923,6 @@ pub fn check(root: &Path, covered: &BTreeSet<String>) -> Result<BTreeSet<String>
     }
     if ci.contains_key("bun") && !bun_check {
         return Err("declared Bun check missing".into());
-    }
-    if ci.contains_key("rust") && !rust_job_seen {
-        return Err("declared Rust job missing".into());
     }
     for package in tree.files.iter().filter(|path| {
         EXECUTION_CONFIGS.iter().any(|(pattern, proof)| {
@@ -549,7 +987,7 @@ pub fn check(root: &Path, covered: &BTreeSet<String>) -> Result<BTreeSet<String>
                 let full = format!("{dir}{path}");
                 if tree.files.contains(&full) {
                     discovered.insert(format!("rust:{full}"));
-                    source(&tree, &full)?;
+                    source(&tree, &mut discovered, &full, 0)?;
                 }
             }
             for path in tree.files.iter().filter(|path| {
@@ -558,7 +996,7 @@ pub fn check(root: &Path, covered: &BTreeSet<String>) -> Result<BTreeSet<String>
             }) {
                 if path.ends_with(".rs") {
                     discovered.insert(format!("rust:{path}"));
-                    source(&tree, path)?;
+                    source(&tree, &mut discovered, path, 0)?;
                 }
             }
             if tree.files.iter().any(|path| {
@@ -568,6 +1006,16 @@ pub fn check(root: &Path, covered: &BTreeSet<String>) -> Result<BTreeSet<String>
             }) {
                 return Err(format!("Cargo example or bench requires parser: {cargo}"));
             }
+        }
+    }
+    for path in tree.files.iter().filter(|path| {
+        ConfigPattern::NamePrefix("rust-toolchain").matches(path)
+            || ConfigPattern::Name("nextest.toml").matches(path)
+            || ConfigPattern::Name("rustfmt.toml").matches(path)
+            || ConfigPattern::Name(".rustfmt.toml").matches(path)
+    }) {
+        if !discovered.contains(&format!("config:{path}")) {
+            return Err(format!("unresolved execution configuration: {path}"));
         }
     }
     if &discovered != covered {

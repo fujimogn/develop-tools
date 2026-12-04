@@ -15,7 +15,7 @@ pub enum Rule {
     Adr,
     OpenSpec,
     Todo,
-    /// 移設元から移した TODO の見出し・項目の形（島標準の文書には無い規則。design §5.5）。
+    /// TODO の見出し・項目の形を検査する（design §5.5）。
     TodoLayout,
     Changelog,
     Emoji,

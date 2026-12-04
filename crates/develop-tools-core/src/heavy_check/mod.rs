@@ -1,4 +1,5 @@
 //! Shared heavy-check admission core. No production path/skip environment overrides.
+mod config;
 pub mod state;
 
 use std::time::{Duration, Instant};
@@ -37,6 +38,7 @@ pub mod terminal;
 
 pub mod events;
 
+use config::Admission;
 use events::Events;
 use inherited::InheritedSlot;
 use queue::Ticket;
@@ -67,8 +69,8 @@ pub fn run(
             crate::cli_help::Help::new(
                 "run-heavy-check [--executor-context=headless-sandbox] [--] <command...>",
                 "Run one heavy-check family with account-wide FIFO admission.",
-                "host admission; GITHUB_ACTIONS=true preserves raw result without admission",
-                "account cache ticket and lock files; diagnostics on stderr only",
+                "host slots from ~/.config/develop-tools/heavy-check-slot.json (OS account home); one slot if missing or unreadable; load is recorded only; GITHUB_ACTIONS=true runs directly",
+                "account cache tickets and locks, plus wait time and one-minute load in ~/.cache/develop-tools/heavy-check/wait.jsonl; diagnostics on stderr only",
             )
             .exit("payload code (local 75 maps to 1); signal 128+signal; unavailable 75")
             .render()
@@ -215,7 +217,15 @@ pub fn run(
         }
         Ok(code)
     })();
-    result.unwrap_or_else(|_| {
+    result.unwrap_or_else(|error| {
+        // The worker's stderr is inherited by its supervisor. Keep the final
+        // unavailable event in the supervisor and print only typed state diagnostics here.
+        if let Some(state_error) = error
+            .get_ref()
+            .and_then(|cause| cause.downcast_ref::<state::StateError>())
+        {
+            eprintln!("run-heavy-check: {state_error}");
+        }
         if std::env::var_os(inherited::CONTROL_FD_ENV).is_none() {
             unavailable(&events, clock, headless, ci, None);
         }
@@ -278,7 +288,7 @@ fn worker(
         "host"
     };
     if !ci {
-        let state = if headless {
+        let mut state = if headless {
             state::prepare_headless(source, hooks)
         } else {
             state::prepare(source, &StateLayout::default(), hooks)
@@ -289,6 +299,14 @@ fn worker(
             isolated = true;
             context = "write-denial-fallback";
         }
+        let admission = if isolated {
+            Admission::default()
+        } else {
+            Admission::load(source).inspect_err(|error| eprintln!("heavy-check policy: {error}"))?
+        };
+        state
+            .configure_slots(admission.slots, hooks)
+            .map_err(io::Error::other)?;
         inherited = InheritedSlot::from_environment(&state).map_err(io::Error::other)?;
         if inherited.is_none() {
             let mut ticket = Ticket::register(state).map_err(io::Error::other)?;
@@ -297,6 +315,15 @@ fn worker(
             let mut heartbeat = clock.now() + HEARTBEAT;
             loop {
                 if let Some(acquired) = ticket.try_acquire().map_err(io::Error::other)? {
+                    let wait = clock.now().saturating_sub(start);
+                    inherited = Some(
+                        InheritedSlot::validate(ticket.state(), acquired.file().as_raw_fd())
+                            .map_err(io::Error::other)?,
+                    );
+                    if !isolated {
+                        let load1 = hooks.load1().ok();
+                        events::record_wait(ticket.state(), wait, load1);
+                    }
                     slot = Some(acquired);
                     break;
                 }
@@ -329,18 +356,6 @@ fn worker(
         .args(&args[1..])
         .env_remove(RESULT_FD_ENV)
         .env_remove(events::EVENT_FD_ENV);
-    if let Some(slot) = &slot {
-        // Validate and propagate the exact acquired open description.
-        let state = if headless {
-            state::prepare_headless(source, hooks)
-        } else {
-            state::prepare(source, &StateLayout::default(), hooks)
-        }
-        .map_err(io::Error::other)?;
-        inherited = Some(
-            InheritedSlot::validate(&state, slot.file().as_raw_fd()).map_err(io::Error::other)?,
-        );
-    }
     if let Some(inherited) = &inherited {
         inherited.configure_payload(&mut command);
     }

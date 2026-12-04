@@ -1935,20 +1935,19 @@ mod rewritten_item_tests {
     use super::*;
 
     #[test]
-    fn real_release_diff_excludes_rewritten_old_item() {
-        // v0.5.31..141a3a78 (v0.5.32 version commit): actual changed lines,
-        // with repo names anonymized and unrelated context reduced to the separating unchanged item.
+    fn release_diff_excludes_rewritten_old_item() {
+        // An unchanged item separates the new entry from the rewritten one.
         let diff = r#"diff --git a/CHANGELOG.md b/CHANGELOG.md
 --- a/CHANGELOG.md
 +++ b/CHANGELOG.md
 @@ -1,4 +1,5 @@
  ## 2026-10
-+- **Release の段取りと残りの棚卸しを記録した（2026-10-27）**: v0.5.32 は 13 本の橋渡しとして技術的に出せる。公開 0.6.5 を先に出す手順にした（[手順](./docs/reviews/2026-10-27-release-0-5-32-recheck.md)）。publish-develop-tools 8.3 を閉じた。島の残 branch・worktree と、残る Formation・TGL を持ち主付きで記録した（[branch](./docs/reviews/2026-10-27-island-leftovers.md)・[Formation](./docs/reviews/2026-10-27-formation-tgl-leftovers.md)）。TODO と CHANGELOG の長い項目を縮めた。
- - **repo-a を Renovate の App の対象にした（2026-10-26、藤井作業）**: 既存項目
--- **Supabase CLI と moli の秘密を出す subcommand を確認に回した（2026-10-26、藤井指示、未 Release）**: Claude の ask に secrets list・projects api-keys・status・branches get・`supabase db` 配下・`moli serve` を足した（[記録](./docs/reviews/2026-10-26-ask-supabase.md)）。Mac に Supabase CLI を入れ、Codex は prompt に回した（repo-b `2084b384`）。
-+- **Supabase CLI と moli の秘密を出す subcommand を確認に回した（2026-10-26、藤井指示）**: Claude の ask に secrets list・projects api-keys・status・branches get・`supabase db` 配下・`moli serve` を足した（v0.5.31 で出した、[記録](./docs/reviews/2026-10-26-ask-supabase.md)）。Mac に Supabase CLI を入れ、Codex は prompt に回した（repo-b `2084b384`）。
++- **Release の手順を記録した（2026-10-27）**: [手順](./docs/reviews/2026-10-27-release-0-5-32-recheck.md)・[branch](./docs/reviews/2026-10-27-island-leftovers.md)・[Formation](./docs/reviews/2026-10-27-formation-tgl-leftovers.md)。
+ - **repo-a の設定を確認した（2026-10-26、owner 作業）**: 既存項目
+-- **外部コマンドの実行条件を更新した（2026-10-26、owner 指示、未 Release）**: 実行条件を[記録](./docs/reviews/2026-10-26-ask-supabase.md)した。
++- **外部コマンドの実行条件を更新した（2026-10-26、owner 指示）**: 公開済みの実行条件の[記録](./docs/reviews/2026-10-26-ask-supabase.md)を補足した。
 "#;
-        assert_eq!(extract_changelog_additions(diff, "v0.5.32"), vec![r#"- **Release の段取りと残りの棚卸しを記録した（2026-10-27）**: v0.5.32 は 13 本の橋渡しとして技術的に出せる。公開 0.6.5 を先に出す手順にした（[手順](./docs/reviews/2026-10-27-release-0-5-32-recheck.md)）。publish-develop-tools 8.3 を閉じた。島の残 branch・worktree と、残る Formation・TGL を持ち主付きで記録した（[branch](./docs/reviews/2026-10-27-island-leftovers.md)・[Formation](./docs/reviews/2026-10-27-formation-tgl-leftovers.md)）。TODO と CHANGELOG の長い項目を縮めた。"#.to_owned()]);
+        assert_eq!(extract_changelog_additions(diff, "v0.5.32"), vec![r#"- **Release の手順を記録した（2026-10-27）**: [手順](./docs/reviews/2026-10-27-release-0-5-32-recheck.md)・[branch](./docs/reviews/2026-10-27-island-leftovers.md)・[Formation](./docs/reviews/2026-10-27-formation-tgl-leftovers.md)。"#.to_owned()]);
     }
 
     #[test]

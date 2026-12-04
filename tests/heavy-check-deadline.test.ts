@@ -43,7 +43,8 @@ function start(args: string[]) {
     'DEVELOP_HEAVY_CHECK_CONTROL_FD',
     'DEVELOP_HEAVY_CHECK_EVENT_FD',
     'DEVELOP_HEAVY_CHECK_RESULT_FD',
-  ]) Reflect.deleteProperty(env, key)
+  ])
+    Reflect.deleteProperty(env, key)
   const child = Bun.spawn([harness, ...args], {
     env,
     stdin: 'pipe',

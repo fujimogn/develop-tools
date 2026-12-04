@@ -1,7 +1,7 @@
 //! 入口・配置・H1・索引（移設元: `check-docs` の `docs.rs`）。
 //!
-//! - 島の必須 file（[`REQUIRED_FILES`]）が tracked にある
-//! - docs 直下の配置は、定数表に行のある repo だけ検査する（島では配置を決めていない）
+//! - 共通の必須 file（[`REQUIRED_FILES`]）が tracked にある
+//! - docs 直下の配置は定数表に検査の宣言がある repo に限って確認する
 //! - docs の各 Markdown の最初の非空行（frontmatter の後）は H1
 //! - docs の各 Markdown は、同じ dir か上位 dir（`docs` まで）の索引（`README.md`）から link される
 //! - scope 表で指定された文書は、指定された各 `README.md` から link される
@@ -30,7 +30,7 @@ pub fn check(input: &Input) -> Vec<RuleFinding> {
             findings.push(RuleFinding::new(
                 Rule::RequiredFile,
                 path,
-                "島の必須 file が tracked にありません",
+                "共通の必須 file が tracked にありません",
             ));
         }
     }

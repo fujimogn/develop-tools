@@ -1,6 +1,6 @@
 //! 名前を**独立した語**として含むかの判定。
 //!
-//! 島の検査（`tools/develop-health`）と AI 出力の照合（`develop-release`）が同じ規則で内部名を探す。
+//! 内部名の検査（`tools/develop-health`）と AI 出力の照合（`develop-release`）が同じ規則で内部名を探す。
 
 /// ASCII 英数字・`-`・`_` だけを語の続きとみなし、前後が語の字でないときだけ一致とする。
 pub fn contains_bounded_name(text: &str, name: &str, ignore_ascii_case: bool) -> bool {

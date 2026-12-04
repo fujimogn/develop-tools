@@ -206,7 +206,7 @@ cleanup() {
       rmdir "$directory" 2>/dev/null || :
     fi
   done
-  rm -f "$tmp"/*
+  rm -f "${tmp:?}"/*
   rmdir "$tmp" 2>/dev/null || :
   rm -f "$lock/pid"
   rmdir "$lock" 2>/dev/null || :

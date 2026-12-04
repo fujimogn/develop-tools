@@ -1,4 +1,4 @@
-//! 島標準の TODO.md / CHANGELOG.md の形式（`docs/develop-docs.md`、spec `island-docs-standard`）。
+//! 共通の TODO.md / CHANGELOG.md の形式（`docs/develop-docs.md`、spec `island-docs-standard`）。
 //!
 //! 判定の実装はここ 1 か所で、`develop-health` の `check-staged-docs`（pre-commit）と
 //! `develop-docs-check`（[`check`]）が同じ関数を呼ぶ。容量上限の値は [`crate::constants`] の表。
@@ -566,7 +566,7 @@ pub fn todo_headings(text: &str) -> Vec<(usize, &'static str)> {
     problems
 }
 
-/// TODO.md の項目の形（移設元: `check-docs` の `records.rs`）。島標準の「未完了だけ・
+/// TODO.md の項目の形。共通の「未完了だけ・
 /// 1 項目 1 完了条件」を、`- [ ] **成果単位の名前**`、取り消し線の禁止、親のない子項目の禁止として
 /// 機械で見る。見出しの規則は [`todo_headings`]。fence の中は見ない。
 pub fn todo_layout(text: &str) -> Vec<(usize, &'static str)> {
@@ -980,7 +980,7 @@ mod tests {
         }
     }
 
-    /// 島標準の CHANGELOG の形（移設元の `- **要約**: 本文` より厳しい。日付と月の一致まで見る）。
+    /// 共通の CHANGELOG の形（移設元の `- **要約**: 本文` より厳しい。日付と月の一致まで見る）。
     #[test]
     fn changelog_follows_the_island_standard() {
         let cases = [

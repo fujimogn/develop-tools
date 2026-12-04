@@ -1,4 +1,4 @@
-//! 島標準の TODO / CHANGELOG の判定は `island_docs::records` が 1 か所で持つ。ここは pre-commit
+//! 共通の TODO / CHANGELOG の判定は `island_docs::records` が 1 か所で持つ。ここは pre-commit
 //! （`check-staged-docs`）と `archive-changelog` が使う入口と、CHANGELOG の退避だけを持つ。
 
 use std::collections::{BTreeSet, HashSet};
@@ -82,7 +82,7 @@ pub struct ChangelogArchivePlan {
     pub bytes_after: usize,
 }
 
-// 上限値は島の docs 検査の定数表が正本（openspec island-rust-tool-release design §5.2）。
+// 上限値は共通の docs 検査の定数表が正本（openspec island-rust-tool-release design §5.2）。
 pub use island_docs::constants::{CHANGELOG_MAX_BYTES, TODO_MAX_BYTES};
 pub const CHANGELOG_ARCHIVE_TARGET_PERCENT: usize = 80;
 

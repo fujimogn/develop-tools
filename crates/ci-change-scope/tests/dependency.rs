@@ -649,3 +649,257 @@ fn tracked_node_modules_binary_cannot_replace_an_allowed_command() {
         .is_err()
     );
 }
+
+const BUN_SETUP: &str = include_str!("golden/published-bun-version-setup.yml");
+
+#[test]
+fn proves_generated_bun_setup_from_tracked_version_inputs() {
+    let repo = fixture("console.log('ok');\n");
+    let root = repo.path();
+    fs::write(root.join(".github/workflows/ci-develop.yml"), BUN_SETUP).unwrap();
+    fs::write(root.join(".config/mise.toml"), "[tools]\nbun = '1.4.5'\n").unwrap();
+    git(root, &["add", "-A"]);
+    let expected = covered(&[
+        "bun:1",
+        "bun:2",
+        "bun:3",
+        "package:package.json:test",
+        "source:test.ts",
+    ]);
+    assert_eq!(check(root, &expected).unwrap(), expected);
+
+    for (before, after) in [
+        ("python3 -I -", "python3 -"),
+        (".config/mise.toml", "TODO.md"),
+        (
+            "0c5077e51419868618aeaa5fe8019c62421857d6",
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        ),
+        (
+            "bun-version: ${{ steps.develop-bun-version.outputs.version }}",
+            "bun-version: latest",
+        ),
+        (
+            "bun-version: ${{ steps.develop-bun-version.outputs.version }}",
+            "bun-version: ${{ steps.develop-bun-version.outputs.version }}\n          bun-version-file: TODO.md",
+        ),
+    ] {
+        assert!(BUN_SETUP.contains(before));
+        fs::write(
+            root.join(".github/workflows/ci-develop.yml"),
+            BUN_SETUP.replacen(before, after, 1),
+        )
+        .unwrap();
+        git(root, &["add", "-A"]);
+        assert!(check(root, &expected).is_err(), "{after}");
+    }
+
+    fs::write(root.join(".github/workflows/ci-develop.yml"), BUN_SETUP).unwrap();
+    git(root, &["add", "-A"]);
+    fs::write(root.join(".tool-versions"), "bun 1.4.5\n").unwrap();
+    assert!(check(root, &expected).is_err(), "untracked version file");
+    git(root, &["add", "-A"]);
+    assert_eq!(check(root, &expected).unwrap(), expected);
+    fs::write(root.join(".tool-versions"), "bun 1.4.6\n").unwrap();
+    git(root, &["add", "-A"]);
+    assert!(
+        check(root, &expected)
+            .unwrap_err()
+            .contains("bun_version_conflict")
+    );
+
+    fs::write(root.join(".tool-versions"), "bun 1.4.5\n").unwrap();
+    fs::write(
+        root.join(".config/mise.toml"),
+        "[tools]\nbun = '1.4.5'\nnode = { version = '26.13.1' }\n",
+    )
+    .unwrap();
+    git(root, &["add", "-A"]);
+    assert!(
+        check(root, &expected)
+            .unwrap_err()
+            .contains("unproven legacy Bun version syntax")
+    );
+
+    fs::remove_file(root.join(".config/mise.toml")).unwrap();
+    std::os::unix::fs::symlink("../TODO.md", root.join(".config/mise.toml")).unwrap();
+    git(root, &["add", "-A"]);
+    assert!(
+        check(root, &expected)
+            .unwrap_err()
+            .contains("non-regular Bun version input")
+    );
+}
+
+#[test]
+fn only_the_pinned_standard_bun_job_can_prove_a_root_env_template() {
+    let repo = fixture("console.log('ok');\n");
+    let root = repo.path();
+    let workflow = root.join(".github/workflows/ci-develop.yml");
+    let version = root.join(".config/mise.toml");
+    let template = root.join(".env.tpl");
+    let coverage = root.join("coverage.json");
+    let workflow_without_setup = fs::read_to_string(&workflow).unwrap();
+    fs::write(&workflow, BUN_SETUP).unwrap();
+    fs::write(&version, "[tools]\nbun = '1.4.5'\n").unwrap();
+    fs::write(&template, "BUN_OPTIONS=--preload=./reader.ts\n").unwrap();
+    fs::write(root.join("reader.ts"), "readFileSync('TODO.md');\n").unwrap();
+    fs::write(
+        &coverage,
+        r#"["bun:1","bun:2","bun:3","package:package.json:test","source:test.ts"]"#,
+    )
+    .unwrap();
+    git(root, &["add", "-A"]);
+    git(root, &["add", "-f", ".env.tpl"]);
+
+    let run = || {
+        Command::new(env!("CARGO_BIN_EXE_ci-change-scope"))
+            .current_dir(root)
+            .args(["--check-dependencies", "coverage.json"])
+            .output()
+            .unwrap()
+    };
+    let accepted = run();
+    assert!(
+        accepted.status.success(),
+        "{}",
+        String::from_utf8_lossy(&accepted.stderr)
+    );
+
+    for (version_text, workflow_text, diagnostic) in [
+        (
+            "[tools]\nbun = '1.4.6'\n",
+            BUN_SETUP.to_owned(),
+            "unproven Bun dotenv template",
+        ),
+        (
+            "[tools]\nbun = '1.4.5'\n",
+            workflow_without_setup,
+            "unproven Bun dotenv template",
+        ),
+        (
+            "[tools]\nbun = '1.4.5'\n",
+            BUN_SETUP.replace("bun run test", "bun --env-file=.env.tpl test.ts"),
+            "unknown command: bun --env-file=.env.tpl",
+        ),
+        (
+            "[tools]\nbun = '1.4.5'\n",
+            format!("{BUN_SETUP}  custom:\n    steps:\n      - run: bun run test\n"),
+            "unproven Bun dotenv template",
+        ),
+    ] {
+        fs::write(&version, version_text).unwrap();
+        fs::write(&workflow, workflow_text).unwrap();
+        git(root, &["add", "-A"]);
+        let rejected = run();
+        let stderr = String::from_utf8_lossy(&rejected.stderr);
+        assert_eq!(rejected.status.code(), Some(1), "{stderr}");
+        assert!(stderr.contains(diagnostic), "{stderr}");
+    }
+
+    fs::write(&workflow, BUN_SETUP).unwrap();
+    fs::write(root.join(".env.test"), "PROBE=autoloaded\n").unwrap();
+    git(root, &["add", "-A"]);
+    git(root, &["add", "-f", ".env.test"]);
+    let rejected = run();
+    assert_eq!(rejected.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&rejected.stderr)
+            .contains("unresolved execution configuration: .env.test")
+    );
+}
+
+#[test]
+fn discovers_tracked_bun_preload_and_its_static_imports() {
+    let repo = fixture("console.log('ok');\n");
+    let root = repo.path();
+    let workflow = root.join(".github/workflows/ci-develop.yml");
+    let config = root.join("bunfig.toml");
+    let version = root.join(".config/mise.toml");
+    fs::write(&workflow, BUN_SETUP).unwrap();
+    fs::write(&version, "[tools]\nbun = '1.4.5'\n").unwrap();
+    let bunfig = r#"
+[install]
+linker = "isolated"
+lockfile.save = true
+[install.security]
+scanner = "@socketsecurity/bun-security-scanner"
+[test]
+preload = ["./setup.ts"]
+pathIgnorePatterns = ["docs/reviews", "docs/reviews/**"]
+"#;
+    fs::write(&config, bunfig).unwrap();
+    fs::write(root.join("setup.ts"), "import './helper.ts';\n").unwrap();
+    fs::write(root.join("helper.ts"), "console.log('ready');\n").unwrap();
+    git(root, &["add", "-A"]);
+
+    let expected = covered(&[
+        "bun:1",
+        "bun:2",
+        "bun:3",
+        "config:bunfig.toml",
+        "package:package.json:test",
+        "source:helper.ts",
+        "source:setup.ts",
+        "source:test.ts",
+    ]);
+    assert_eq!(check(root, &expected).unwrap(), expected);
+    fs::write(&config, bunfig.replace(r#", "docs/reviews/**""#, "")).unwrap();
+    git(root, &["add", "-A"]);
+    assert!(
+        check(root, &expected)
+            .unwrap_err()
+            .contains("unresolved Bun test configuration")
+    );
+    fs::write(&config, bunfig).unwrap();
+
+    git(root, &["add", "-A"]);
+    let mut missing_helper = expected.clone();
+    missing_helper.remove("source:helper.ts");
+    assert!(
+        check(root, &missing_helper)
+            .unwrap_err()
+            .contains("adapter coverage mismatch")
+    );
+
+    for (path, data, diagnostic) in [
+        (
+            "helper.ts",
+            "readFileSync('TODO.md');\n",
+            "unresolved source read or syntax: helper.ts",
+        ),
+        (
+            "helper.ts",
+            "import './setup.ts';\n",
+            "recursive source import",
+        ),
+        (
+            "setup.ts",
+            "import 'external';\n",
+            "unresolved source read or syntax: setup.ts",
+        ),
+        (
+            "setup.ts",
+            "import './missing.ts';\n",
+            "untracked or unsafe path: missing.ts",
+        ),
+        (
+            "bunfig.toml",
+            "[test]\nroot = './tests'\n",
+            "unresolved Bun test configuration",
+        ),
+        (
+            ".config/mise.toml",
+            "[tools]\nbun = '1.4.6'\n",
+            "unproven Bun version for bunfig.toml",
+        ),
+    ] {
+        let file = root.join(path);
+        let before = fs::read(&file).unwrap();
+        fs::write(&file, data).unwrap();
+        git(root, &["add", "-A"]);
+        let error = check(root, &expected).unwrap_err();
+        assert!(error.contains(diagnostic), "{path}: {error}");
+        fs::write(file, before).unwrap();
+    }
+}

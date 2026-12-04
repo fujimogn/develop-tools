@@ -294,7 +294,7 @@ fn shas_lesson_ids_and_urls_are_dropped() {
 
 #[test]
 fn ordinary_words_numbers_and_parentheses_stay() {
-    let item = "- **CHANGELOG の上限を 60,000 B にした（島標準）**: v0.5.16 と ADR-0022 の S3 と deadline は残す";
+    let item = "- **CHANGELOG の上限を 60,000 B にした（共通の規約）**: v0.5.16 と ADR-0022 の S3 と deadline は残す";
     assert_eq!(scrub_for_ai(item), item);
 }
 

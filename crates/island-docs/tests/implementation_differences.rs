@@ -1,5 +1,5 @@
 //! 7 実装の食い違い（調査記録 `docs/reviews/2026-09-30-island-common-tool-candidates.md` §1.4）を、
-//! 代表的な入力で島の基準（design §5.1）に固定する。
+//! 代表的な入力で共通の検査基準（design §5.1）に固定する。
 //!
 //! 各 case の doc comment に、どの実装と結果が割れるかを書く（実装は repo 名ではなく記号
 //! 「移設元 A〜F」で書く）。移行で旧テストと並走させたとき
@@ -189,7 +189,7 @@ fn neighbour_repository_and_absolute_paths_are_rejected() {
 
 // ---- 存在確認の基準 ----
 
-/// 移設元 A 以外は FS を見るので、untracked の file が手元でだけ通る。島は tracked（index）だけを見る。
+/// 未追跡ファイルは検査せず、index にあるファイルを検査する。
 /// snapshot に無い path は、手元の FS にあっても無いものとして扱う。
 #[test]
 fn only_tracked_paths_exist() {

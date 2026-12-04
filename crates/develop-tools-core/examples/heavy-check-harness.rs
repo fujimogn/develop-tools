@@ -111,6 +111,7 @@ fn main() {
             args.collect(),
             &FixtureAccount { home: home.clone() },
             &CliFilesystem {
+                controlled_load: (mode == "controlled-load").then(|| home.join("load1")),
                 denied_home: (mode == "denied").then_some(home),
             },
             clock.as_ref(),
@@ -1056,8 +1057,22 @@ impl Clock for CliClock {
 
 struct CliFilesystem {
     denied_home: Option<PathBuf>,
+    controlled_load: Option<PathBuf>,
 }
 impl state::FilesystemHooks for CliFilesystem {
+    fn load1(&self) -> io::Result<f64> {
+        if let Some(path) = &self.controlled_load {
+            let value = match std::fs::read_to_string(path) {
+                Ok(value) => value,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(41.0),
+                Err(error) => return Err(error),
+            };
+            value.trim().parse().map_err(io::Error::other)
+        } else {
+            Ok(0.0)
+        }
+    }
+
     fn before_prepare(&self, path: &std::path::Path) -> io::Result<()> {
         if self.denied_home.as_deref() == Some(path) {
             Err(io::Error::from_raw_os_error(libc::EROFS))

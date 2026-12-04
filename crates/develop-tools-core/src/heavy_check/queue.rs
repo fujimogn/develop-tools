@@ -130,6 +130,9 @@ impl Ticket {
     pub fn file(&self) -> &File {
         &self.file
     }
+    pub(super) fn state(&mut self) -> &mut State {
+        &mut self.state
+    }
     pub fn try_acquire(&mut self) -> Result<Option<Slot>, StateError> {
         let _guard = Guard::lock(self.state.guard()).map_err(|e| error(&self.state, e))?;
         self.state.validate(&NativeFilesystem)?;
@@ -143,14 +146,16 @@ impl Ticket {
                 }
                 return Ok(None);
             }
-            if !try_lock(self.state.slot()).map_err(|e| error(&self.state, e))? {
-                return Ok(None);
+            let mut available = None;
+            for file in self.state.slots() {
+                if try_lock(file).map_err(|e| error(&self.state, e))? {
+                    available = Some(file.try_clone().map_err(|e| error(&self.state, e))?);
+                    break;
+                }
             }
-            let slot = self
-                .state
-                .slot()
-                .try_clone()
-                .map_err(|e| error(&self.state, e))?;
+            let Some(slot) = available else {
+                return Ok(None);
+            };
             remove(&self.state, &self.name, &self.file)?;
             self.pending = false;
             return Ok(Some(Slot(slot)));

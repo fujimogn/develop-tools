@@ -1,6 +1,6 @@
 //! 退役語（移設元: `check-retired-doc-identifiers.ts` と、`agent_docs.rs` の退役 skill 名の検査）。
 //!
-//! 形式と検査は島、語は各 repo の registry（[`RETIRED_REGISTRY_PATH`]）に置く（design §5.2）。
+//! 共通の形式で検査し、退役語は各 repo の registry（[`RETIRED_REGISTRY_PATH`]）に置く（design §5.2）。
 //! registry は `[{ "identifier", "retiredOn": "YYYY-MM-DD", "reason" }]`。語は完全な文字列一致で探し、
 //! 表記揺れを推測しない。行に `<!-- retired-ok: 理由 -->` があればその行は許す。
 //! 対象は repo 直下と `docs/` の Markdown（と scope 表の repo 行）。当時の記録（ADR・review・archive

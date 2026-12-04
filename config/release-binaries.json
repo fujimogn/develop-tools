@@ -1,6 +1,9 @@
 {
   "binaries": [
     "ci-change-scope",
+    "compare-tsrs",
+    "check-tsrs",
+    "develop-tools",
     "develop-docs-check",
     "check-staged-docs",
     "check-staged-adr",

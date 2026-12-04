@@ -70,6 +70,8 @@ impl AccountSource for OsAccount {
 pub enum UnsafeReason {
     InvalidPath,
     Symlink,
+    AncestorSymlink,
+    AncestorWritable,
     Kind,
     Owner,
     Mode,
@@ -99,17 +101,60 @@ impl StateError {
 }
 impl std::fmt::Display for StateError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::AccountLookup => write!(f, "account lookup failed; tests not run"),
-            Self::Unsafe { reason, .. } => {
-                write!(f, "unsafe heavy-check state ({reason:?}); tests not run")
+        let (reason, path) = match self {
+            Self::AccountLookup => {
+                return f.write_str(
+                    "heavy_check_account_lookup: check the OS account; for headless execution set HOME to an existing absolute directory",
+                );
             }
-            Self::Io { error, .. } => write!(
-                f,
-                "heavy-check state unavailable (errno {:?}); tests not run",
-                error.raw_os_error()
+            Self::Unsafe { reason, path } => (reason, path),
+            Self::Io { path, error } => {
+                return write!(
+                    f,
+                    "heavy_check_state_io: {path:?}; check state access and filesystem availability (errno {:?})",
+                    error.raw_os_error()
+                );
+            }
+        };
+        let (code, action) = match reason {
+            UnsafeReason::AncestorSymlink => (
+                "state_ancestor_symlink",
+                "use a physical path with no symlink components; for headless execution set HOME to a private directory below your account home",
             ),
-        }
+            UnsafeReason::AncestorWritable => (
+                "state_ancestor_writable",
+                "use a private directory outside group- or other-writable ancestors; for headless execution set HOME to a private directory below your account home",
+            ),
+            UnsafeReason::InvalidPath => (
+                "heavy_check_state_invalid_path",
+                "use an absolute home path without parent-directory components",
+            ),
+            UnsafeReason::Symlink => (
+                "heavy_check_state_symlink",
+                "use a physical path with no symlink components; choose a different home if its ancestors are writable by other users",
+            ),
+            UnsafeReason::Kind => (
+                "heavy_check_state_kind",
+                "check that the state uses directories and regular lock files",
+            ),
+            UnsafeReason::Owner => (
+                "heavy_check_state_owner",
+                "use an account-owned home and state with ancestors owned by the account or root",
+            ),
+            UnsafeReason::Mode => (
+                "heavy_check_state_mode",
+                "use a private directory outside group- or other-writable ancestors; state directories require mode 0700 and lock files 0600",
+            ),
+            UnsafeReason::Replaced => (
+                "heavy_check_state_replaced",
+                "check that the state and its ancestors are no longer being moved or replaced",
+            ),
+            UnsafeReason::HardLink => (
+                "heavy_check_state_hard_link",
+                "check that each lock file has exactly one link",
+            ),
+        };
+        write!(f, "{code}: {path:?}; {action}")
     }
 }
 impl std::error::Error for StateError {}
@@ -157,7 +202,35 @@ pub trait FilesystemHooks {
         actual
     }
     fn before_validate(&self, _: &Path) {}
+    fn load1(&self) -> io::Result<f64> {
+        let load = host_load1()?;
+        if load.is_finite() && load >= 0.0 {
+            Ok(load)
+        } else {
+            Err(io::Error::other("invalid one-minute load average"))
+        }
+    }
 }
+#[cfg(target_os = "linux")]
+fn host_load1() -> io::Result<f64> {
+    let averages = std::fs::read_to_string("/proc/loadavg")?;
+    averages
+        .split_whitespace()
+        .next()
+        .and_then(|value| value.parse().ok())
+        .ok_or_else(|| io::Error::other("invalid one-minute load average in /proc/loadavg"))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn host_load1() -> io::Result<f64> {
+    let mut load = 0.0;
+    if unsafe { libc::getloadavg(&mut load, 1) } == 1 {
+        Ok(load)
+    } else {
+        Err(io::Error::other("cannot read one-minute load average"))
+    }
+}
+
 pub struct NativeFilesystem;
 impl FilesystemHooks for NativeFilesystem {}
 
@@ -202,6 +275,7 @@ pub struct State {
     uid: u32,
     entries: Vec<Entry>,
     slot: usize,
+    extra_slots: Vec<usize>,
     guard: usize,
     queue: usize,
 }
@@ -215,6 +289,71 @@ impl State {
     pub fn slot(&self) -> &File {
         &self.entries[self.slot].file
     }
+    pub(super) fn configure_slots(
+        &mut self,
+        slots: u8,
+        hooks: &impl FilesystemHooks,
+    ) -> Result<(), StateError> {
+        let root = self.entries[self.slot].parent;
+        for number in 2..=slots {
+            let name = format!("slot-{number}.lock");
+            let index = self.add_at(root, name.as_ref(), Policy::Lock, true, hooks)?;
+            self.extra_slots.push(index);
+        }
+        Ok(())
+    }
+
+    pub(super) fn slots(&self) -> impl Iterator<Item = &File> {
+        self.slot_entries().map(|entry| &entry.file)
+    }
+
+    fn slot_entries(&self) -> impl Iterator<Item = &Entry> {
+        std::iter::once(&self.slot)
+            .chain(&self.extra_slots)
+            .map(|index| &self.entries[*index])
+    }
+
+    pub(super) fn probe_slot(&self, candidate: &File) -> io::Result<File> {
+        let identity = Identity::of(&candidate.metadata()?);
+        let entry = self
+            .slot_entries()
+            .find(|entry| entry.identity == identity)
+            .ok_or_else(|| io::Error::other("candidate is not a configured slot"))?;
+        let fd = unsafe {
+            libc::openat(
+                self.entries[entry.parent].file.as_raw_fd(),
+                entry.name.as_ptr(),
+                libc::O_RDWR | libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK,
+            )
+        };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let probe = unsafe { File::from_raw_fd(fd) };
+        if Identity::of(&probe.metadata()?) != identity {
+            return Err(io::Error::other("slot changed before the probe was opened"));
+        }
+        Ok(probe)
+    }
+
+    pub(super) fn open_wait_log(&mut self) -> Result<File, StateError> {
+        let root = self.entries[self.slot].parent;
+        self.add_at(
+            root,
+            "wait.jsonl".as_ref(),
+            Policy::Lock,
+            true,
+            &NativeFilesystem,
+        )?;
+        let entry = self.entries.pop().expect("open log entry");
+        let fd = entry.file.as_raw_fd();
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+        if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_APPEND) } < 0 {
+            return Err(io_error(&entry.path, io::Error::last_os_error()));
+        }
+        Ok(entry.file)
+    }
+
     pub fn guard(&self) -> &File {
         &self.entries[self.guard].file
     }
@@ -345,6 +484,7 @@ fn open_home(
             policy: Policy::Ancestor,
         }],
         slot: 0,
+        extra_slots: Vec::new(),
         guard: 0,
         queue: 0,
     };
@@ -666,7 +806,12 @@ fn check_stat(
 ) -> Result<(), StateError> {
     let kind = stat.st_mode & libc::S_IFMT;
     if kind == libc::S_IFLNK {
-        return Err(unsafe_path(path, UnsafeReason::Symlink));
+        let reason = if matches!(policy, Policy::Ancestor) {
+            UnsafeReason::AncestorSymlink
+        } else {
+            UnsafeReason::Symlink
+        };
+        return Err(unsafe_path(path, reason));
     }
     if kind
         != if matches!(policy, Policy::Lock) {
@@ -728,7 +873,12 @@ fn check_attributes(
         _ => mode & 0o7022 == 0,
     };
     if !valid {
-        return Err(unsafe_path(path, UnsafeReason::Mode));
+        let reason = if matches!(policy, Policy::Ancestor) && mode & 0o022 != 0 {
+            UnsafeReason::AncestorWritable
+        } else {
+            UnsafeReason::Mode
+        };
+        return Err(unsafe_path(path, reason));
     }
     if matches!(policy, Policy::Lock) && links != 1 {
         return Err(unsafe_path(path, UnsafeReason::HardLink));

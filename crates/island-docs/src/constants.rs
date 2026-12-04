@@ -1,4 +1,4 @@
-//! 島の docs 検査の定数。数値と語彙はここ、repo × path の行は
+//! 共通の docs 検査の定数。数値と語彙はここ、repo × path の行は
 //! repo 内の `.config/island-docs-scopes.json`（移行中は旧 `config/island-docs-scopes.json`）から読む。
 //!
 //! repo は GitHub の `owner/name`（`remote.origin.url` から引く）で指す。
@@ -10,7 +10,7 @@ use serde::Deserialize;
 /// 行が効く repo。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RepoScope {
-    /// 島の全 repo。
+    /// 検査対象の全 repo。
     All,
     /// 1 つの repo（GitHub の `owner/name`）。
     Repo(&'static str),
@@ -33,11 +33,11 @@ pub struct ByteLimit {
     pub max_bytes: usize,
 }
 
-/// 島標準（`docs/develop-docs.md`「上限と退避」）の TODO.md 上限。
+/// 共通規約（`docs/develop-docs.md`「上限と退避」）の TODO.md 上限。
 pub const TODO_MAX_BYTES: usize = 36_000;
-/// 島標準（`docs/develop-docs.md`「上限と退避」）の CHANGELOG.md 上限。
+/// 共通規約（`docs/develop-docs.md`「上限と退避」）の CHANGELOG.md 上限。
 pub const CHANGELOG_MAX_BYTES: usize = 360_000;
-/// 島の入口文書の上限（design §5.2）。repo ごとに変えない。
+/// エージェント向け入口文書の上限（design §5.2）。repo ごとに変えない。
 pub const AGENTS_MAX_BYTES: usize = 12_000;
 pub const CLAUDE_MAX_BYTES: usize = 2_500;
 pub const CONTEXT_MAX_BYTES: usize = 16_000;
@@ -52,7 +52,7 @@ pub struct SourceExclusion {
 // link 検査の対象は tracked の `*.md` 全部。表に載せた prefix の下だけを外す。
 // untracked と ignore 済みは tracked 基準なので最初から入らない。
 
-/// リンク先の端末固有の絶対 path の prefix。許可 repo は島の scope 表で決める。
+/// リンク先の端末固有の絶対 path の prefix。許可 repo は共通の scope 表で決める。
 pub const HOST_PATH_PREFIXES: &[&str] = &["/home/", "/Users/", "~/"];
 
 /// 行番号の fragment（`#L40`、`#L10-L20`）。GitHub の file 表示で行へ飛べるので見出しと照合しない。
@@ -64,7 +64,7 @@ pub const EXTERNAL_SCHEME_PATTERN: &str = r"^[A-Za-z][A-Za-z0-9+.-]*:";
 /// 検査対象の Markdown の拡張子。
 pub const MARKDOWN_EXTENSION: &str = ".md";
 
-/// 島の全 repo が tracked に持つ入口・記録の file（design §5.2「入口・索引」）。
+/// 検査対象の全 repo が tracked に持つ入口・記録の file（design §5.2「入口・索引」）。
 pub const REQUIRED_FILES: &[&str] = &[
     "README.md",
     "AGENTS.md",
@@ -76,7 +76,7 @@ pub const REQUIRED_FILES: &[&str] = &[
     "CHANGELOG.md",
 ];
 
-/// 島が §3.1 の管理区画を配る file。容量はこの区画を除いて数える。
+/// 共通の管理区画が配布される file。容量はこの区画を除いて数える。
 pub const ISLAND_BLOCK_PATH: &str = "AGENTS.md";
 
 /// docs の root。配置・H1・索引・絵文字の検査はこの下の Markdown を見る。
@@ -100,7 +100,7 @@ pub fn is_index_record_path(path: &str) -> bool {
         .any(|dir| scopes().index_record_dirs.contains(&dir))
 }
 
-/// docs 直下に置ける dir の 1 行。島では配置を決めていないので、行のある repo だけを検査する。
+/// docs 直下に置ける dir の 1 行。共通の配置を定めていないため、行のある repo だけを検査する。
 #[derive(Debug, Clone, Copy)]
 pub struct DocsLayout {
     pub scope: RepoScope,
@@ -344,7 +344,7 @@ fn parse_scope_table(text: &str) -> Result<ScopeTable, String> {
                 .any(|entry: &ByteLimit| entry.path == row.path))
         {
             return Err(format!(
-                "容量上限の行が重複または島の行を上書き: {}",
+                "容量上限の行が重複、または共通の容量上限を上書き: {}",
                 row.path
             ));
         }
@@ -465,7 +465,7 @@ fn parse_exclusions(
 pub const ADR_DIR: &str = "docs/adr";
 /// ADR の置き場にあって ADR 本体ではない file。
 pub const ADR_NON_RECORD_FILES: &[&str] = &["README.md", "adr-template.md"];
-/// ADR の status 語彙（島の正本 `bin/_adr-standard-core.ts` の `validStatus`）。後継は
+/// ADR の status 語彙（共通規約の `bin/_adr-standard-core.ts` にある `validStatus`）。後継は
 /// [`ADR_SUPERSEDED_PREFIX`] に 4 桁の番号を続けた 1 語で書く（別キー `superseded-by` は使わない）。
 pub const ADR_STATUSES: &[&str] = &["proposed", "accepted", "rejected", "deprecated"];
 pub const ADR_SUPERSEDED_PREFIX: &str = "superseded by ADR-";
@@ -479,7 +479,7 @@ pub const OPENSPEC_REQUIRED_FILES: &[&str] = &["proposal.md", "tasks.md"];
 pub const OPENSPEC_CHANGE_NAME_PATTERN: &str =
     r"^(?:[0-9]{4}-[0-9]{2}-[0-9]{2}-)?[a-z0-9]+(?:-[a-z0-9]+)*$";
 
-/// 島標準の TODO / CHANGELOG（`docs/develop-docs.md`）。repo 直下の file だけが対象。
+/// 共通の TODO / CHANGELOG（`docs/develop-docs.md`）。repo 直下の file だけが対象。
 pub const TODO_PATH: &str = "TODO.md";
 pub const CHANGELOG_PATH: &str = "CHANGELOG.md";
 /// TODO.md の `##` 見出しに使える語と、その順。全部は要らないが、使うならこの順に
@@ -506,7 +506,7 @@ pub const EMOJI_RANGES: &[(char, char)] = &[
 ];
 
 /// 退役語の registry（形式は移設元の `docs/agents/retired-identifiers.json`）。語は各 repo が
-/// この path に置き、形式と検査は島が持つ（design §5.2）。file が無い repo は検査しない。
+/// この path に置き、形式と検査は共通規約が定める（design §5.2）。file が無い repo は検査しない。
 pub const RETIRED_REGISTRY_PATH: &str = "docs/agents/retired-identifiers.json";
 /// 行にこの注記（理由付き）があれば、その行の退役語を許す。
 pub const RETIRED_SUPPRESSION_PREFIX: &str = "<!-- retired-ok:";
@@ -572,7 +572,7 @@ pub const SCRIPT_REFERENCE_HISTORICAL_EXTRA: &[SourceExclusion] = &[
     },
 ];
 
-/// 島の横断ガイド・子 repo template・監査記録は、この repo の package scripts の
+/// repo 横断ガイド・子 repo template・監査記録は、この repo の package scripts の
 /// 実行手順ではない。対象 repo 固有の docs/README.md などは除外しない。
 pub const SCRIPT_REFERENCE_CONTEXT_EXCLUSIONS: &[SourceExclusion] = &[
     SourceExclusion {
@@ -608,13 +608,13 @@ pub fn allows_host_path_links(repo: Option<&str>) -> bool {
         .any(|scope| scope.matches(repo))
 }
 
-/// 退役語と Bun 実行例を検査しない当時の記録か。島の行は [`RETIRED_HISTORICAL`]、repo の行は scope 表。
+/// 退役語と Bun 実行例を検査しない当時の記録か。共通の既定行は [`RETIRED_HISTORICAL`]、repo の行は scope 表。
 pub fn is_retired_historical(repo: Option<&str>, path: &str) -> bool {
     matches_prefix(RETIRED_HISTORICAL, repo, path)
         || matches_prefix(&scopes().retired_historical, repo, path)
 }
 
-/// 島の範囲（repo 直下と `docs/`）の外で、退役語を検査する prefix に当たるか。行は scope 表だけが持つ
+/// 共通の検査範囲（repo 直下と `docs/`）の外で、退役語を検査する prefix に当たるか。行は scope 表だけが持つ
 /// （配る側の skill のように、写しではなく正本を置く repo の行）。
 pub fn is_retired_extra_source(repo: Option<&str>, path: &str) -> bool {
     matches_prefix(&scopes().retired_extra_sources, repo, path)
@@ -759,7 +759,7 @@ mod tests {
         );
     }
 
-    /// 島の入口文書の上限は repo によらず 1 つ。repo 行で同じ path の値を変えられない。
+    /// エージェント向け入口文書の上限は repo によらず 1 つ。repo 行で同じ path の値を変えられない。
     #[test]
     fn island_limits_are_the_same_for_every_repo() {
         let expected = [
@@ -790,7 +790,7 @@ mod tests {
                         .byte_limits
                         .iter()
                         .any(|island| island.scope == RepoScope::All && island.path == limit.path),
-                    "{name} が島の行 {} を上書きしている",
+                    "{name} が共通の既定行 {} を上書きしている",
                     limit.path
                 );
             }
@@ -812,7 +812,7 @@ mod tests {
         }
     }
 
-    /// HOME の入口（`~/AGENTS.md`、`~/CLAUDE.md`）は島の入口と同じ値（`home/AGENTS.md` の上限行と一致）。
+    /// HOME の入口（`~/AGENTS.md`、`~/CLAUDE.md`）はエージェント向け入口文書と同じ値（`home/AGENTS.md` の上限行と一致）。
     #[test]
     fn home_entry_limits_match_the_island_entry_limits() {
         let home: Vec<_> = byte_limits_for(Some("example/home"))

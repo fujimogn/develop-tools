@@ -1,7 +1,7 @@
 //! develop tools が共有する最小の土台。
 //!
 //! 公開する道具が使う部分を置く。配る側の非公開の土台も、これを re-export して同じものを使う。
-//! 島の台帳・置き場の名前・島の path は持たない（それらは配る側の非公開の土台が持つ）。
+//! project の台帳・置き場の名前・開発環境固有の path は持たない（それらは配る側の非公開の土台が持つ）。
 //!
 //! - [`strip_git_env`] — 継いだ `GIT_*` を落とす。誤ると別 repo の `.git` を書き換える。
 //! - [`managed_block`] — 配布と検査が同じ marker 規則で管理区画を読む。
@@ -15,6 +15,7 @@ mod github_repo;
 pub use github_repo::github_repo;
 
 pub mod bounded_name;
+pub mod bun_version;
 pub mod changelog_commit_link;
 pub mod changelog_title;
 pub mod cli_help;
@@ -26,6 +27,7 @@ mod managed_block_tests;
 pub mod process;
 pub mod release_tag;
 pub mod resident_docs;
+pub mod rust_ci;
 /// cargo の JSON から成果物の path を引く。feature `test-support` のときだけ公開する。
 #[cfg(feature = "test-support")]
 pub mod test_support;

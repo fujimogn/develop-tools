@@ -104,7 +104,7 @@ fn resident_annotation_fixture(profile: &str) -> (tempfile::TempDir, String) {
     write(
         dir.path(),
         "AGENTS.md",
-        "# agents\n対象（HTTP 400/500）\n目安（100-200 行）\n[手順](docs/reviews/2026-11-13-record.md)\n規約（owner 決定 2026-11-13）（藤井決定）\n",
+        "# agents\n対象（HTTP 400/500）\n目安（100-200 行）\n[手順](docs/reviews/2026-11-13-record.md)\n規約（owner 決定 2026-11-13）（owner決定）\n",
     );
     write(
         dir.path(),
@@ -114,7 +114,7 @@ fn resident_annotation_fixture(profile: &str) -> (tempfile::TempDir, String) {
     write(
         dir.path(),
         ".claude/lessons/general.md",
-        "# lessons\n藤井決定（11-09）\n@../../CLAUDE.md\n",
+        "# lessons\nowner 決定（11-09）\n@../../CLAUDE.md\n",
     );
     write(
         dir.path(),
@@ -129,7 +129,7 @@ fn resident_annotation_fixture(profile: &str) -> (tempfile::TempDir, String) {
     write(
         dir.path(),
         "TODO.md",
-        "# TODO\n\n## 進行中\n\n- [ ] **項目**。藤井決定（11-09）。\n",
+        "# TODO\n\n## 進行中\n\n- [ ] **項目**。owner 決定（11-09）。\n",
     );
     write(
         dir.path(),
@@ -155,7 +155,7 @@ fn resident_annotation_fixture(profile: &str) -> (tempfile::TempDir, String) {
     write(
         dir.path(),
         "CHANGELOG.md",
-        "# Changelog\n\n> 古い分は git 履歴に任せる。\n\n## 2026-09\n\n- **成果（2026-09-30）**: 要約（藤井決定）。\n",
+        "# Changelog\n\n> 古い分は git 履歴に任せる。\n\n## 2026-09\n\n- **成果（2026-09-30）**: 要約（owner 決定）。\n",
     );
     git(dir.path(), &["add", "CHANGELOG.md"]);
     (dir, base)
@@ -191,7 +191,7 @@ fn repo(origin: Option<&str>) -> tempfile::TempDir {
     dir
 }
 
-/// 島の検査項目をすべて満たす repo（必須 file、索引、TODO / CHANGELOG の形）。
+/// 共通の検査項目をすべて満たす repo（必須 file、索引、TODO / CHANGELOG の形）。
 fn island_repo(origin: Option<&str>) -> tempfile::TempDir {
     let dir = repo(origin);
     for (path, text) in [
@@ -1394,7 +1394,7 @@ fn tracked_accepts_changelog_items_in_descending_or_same_date_order() {
     assert!(out.status.success(), "{}", stderr(&out));
 }
 
-/// Markdown 以外の registry も index から読む（退役語の語は repo、検査は島）。
+/// Markdown 以外の registry も index から読む（退役語の指定は repo ごと、検査は共通）。
 #[test]
 fn tracked_reads_the_retired_term_registry_from_the_index() {
     let dir = island_repo(None);
@@ -1638,7 +1638,7 @@ fn staged_reads_an_explicit_index_file_inside_the_git_dir() {
     );
 }
 
-/// 上限は島の定数表で決まり、repo に置いた設定 file は読まない（spec の scenario）。島の入口文書の
+/// 上限は共通の定数表で決まり、repo に置いた設定 file は読まない（spec の scenario）。エージェント向け入口文書の
 /// 上限は repo によらず同じ（2026-09-30 決定）。
 #[test]
 fn limits_follow_the_island_table_and_ignore_repository_settings() {
@@ -1664,14 +1664,14 @@ fn limits_follow_the_island_table_and_ignore_repository_settings() {
         );
     }
 
-    // 上限ちょうどは通る（repo ごとの旧い上限行は島の値へ統合した）。
+    // 上限ちょうどは通る。
     let dir = island_repo(Some("https://github.com/owner/other.git"));
     write(dir.path(), "AGENTS.md", &"x".repeat(12_000));
     git(dir.path(), &["add", "."]);
     assert!(run(dir.path(), &["--tracked"]).status.success());
 }
 
-/// 島が配った管理区画は `AGENTS.md` の容量に数えない（2026-10-11 決定）。配布先は区画を
+/// 共通の管理区画は `AGENTS.md` の容量に数えない（2026-10-11 決定）。配布先は区画を
 /// 削れないので、上限は repo の自前の本文だけに掛ける。
 #[test]
 fn the_distributed_block_is_not_counted_toward_the_agents_limit() {
@@ -2426,7 +2426,7 @@ fn resident_links_and_approval_procedures_are_not_decision_notes() {
     write(
         dir.path(),
         "AGENTS.md",
-        "# agents\n[手順](docs/reviews/2026-11-13-reference.md)\n承認フロー（読み取り → 藤井承認 → 実行）\n",
+        "# agents\n[手順](docs/reviews/2026-11-13-reference.md)\n承認フロー（読み取り → owner 承認 → 実行）\n",
     );
     write(
         dir.path(),

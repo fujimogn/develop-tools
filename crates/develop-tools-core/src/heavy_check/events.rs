@@ -1,11 +1,31 @@
 //! Best-effort JSON lines on a dedicated, caller-owned nonblocking channel.
 //! No command, environment value, or connection detail enters this protocol.
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::fs::File;
-use std::io;
+use std::io::{self, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::process::CommandExt;
 use std::process::Command;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+pub(super) fn record_wait(state: &mut super::state::State, wait: Duration, load1: Option<f64>) {
+    let timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    let event = json!({
+        "timestampEpochMs": timestamp, "event": "acquired", "lockWaitMs": wait.as_millis(),
+        "load1": load1,
+    });
+    let line = format!("{event}\n");
+    if let Err(error) = state
+        .open_wait_log()
+        .map_err(io::Error::other)
+        .and_then(|mut log| log.write_all(line.as_bytes()))
+    {
+        eprintln!("heavy-check wait record: {error}");
+    }
+}
 
 pub const EVENT_FD_ENV: &str = "DEVELOP_HEAVY_CHECK_EVENT_FD";
 

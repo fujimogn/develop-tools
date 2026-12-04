@@ -3,7 +3,7 @@ name = "island-secrets"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-description = "島共通の secret 注入の核 (op read / service account の事前確認 / 0600 の atomic writer / .env の merge・quote・parser)"
+description = "secret 注入の共通実装 (op read / service account の事前確認 / 0600 の atomic writer / .env の merge・quote・parser)"
 license.workspace = true
 publish = false
 

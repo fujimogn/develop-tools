@@ -1,4 +1,4 @@
-//! 島共通の secret 注入の核（`develop-secrets`）。
+//! secret 注入の共通実装（`develop-secrets`）。
 //!
 //! 契約は `openspec/changes/island-rust-tool-release/`（design §6、spec
 //! `island-secret-injection-core`）。旧実装 8 本の食い違いは調査記録

@@ -64,6 +64,10 @@ real_command() {
   return 1
 }
 
+# Run jq directly so its launcher does not write into the resolver's fixture cache.
+FIXTURE_JQ=$(real_command jq) || fail_test 'jq executable is required'
+export FIXTURE_JQ
+
 pack_payload() {
   [ "$#" -gt 0 ] || set -- "$binary"
   tar -czf "$case_dir/releases/$asset" -C "$case_dir/payload" "$@" || exit 1
@@ -84,6 +88,10 @@ fixture() {
   printf '#!/bin/sh\nprintf "ran:%%s\\n" "$*"\n' > "$case_dir/payload/$binary"
   chmod +x "$case_dir/payload/$binary"
   pack_payload
+  cat > "$case_dir/fakebin/jq" <<'EOF'
+#!/bin/sh
+exec "$FIXTURE_JQ" "$@"
+EOF
   cat > "$case_dir/fakebin/curl" <<'EOF'
 #!/bin/sh
 if [ "$1" = --help ]; then printf '%s\n' '--retry-all-errors'; exit 0; fi
@@ -187,6 +195,8 @@ run_bin_dir() {
   return "$result"
 }
 
+# Regression tests exercise the HTTP fixture without running the unrelated resolver cases.
+if [ "${1:-}" != --auth-http-only ]; then
 # run-heavy-check の payload 境界: resolver は先頭の -- も空引数も保持する。
 binary=run-heavy-check
 fixture heavy_transparency
@@ -321,7 +331,7 @@ for absent in jq curl tar digest; do
       ln -s "$(real_command "$required")" "$case_dir/restricted/$required"
     fi
   done
-  [ "$absent" = jq ] || ln -s "$(real_command jq)" "$case_dir/restricted/jq"
+  [ "$absent" = jq ] || ln -s "$FIXTURE_JQ" "$case_dir/restricted/jq"
   [ "$absent" = curl ] || ln -s "$case_dir/fakebin/curl" "$case_dir/restricted/curl"
   [ "$absent" = tar ] || ln -s "$(real_command tar)" "$case_dir/restricted/tar"
   if [ "$absent" != digest ]; then
@@ -356,7 +366,7 @@ for cache_version in "$version" "$other_version"; do
 done
 # Each jq call changes the source manifest before forwarding its original arguments.
 # shellcheck disable=SC2016
-printf '#!/bin/sh\nif [ ! -e "$JQ_LOG" ]; then\n  cp .develop-tools-next.json .config/develop-tools.json\nelse\n  cp .develop-tools-original.json .config/develop-tools.json\nfi\nprintf "jq\\n" >> "$JQ_LOG"\nfor arg do snapshot=$arg; done\nprintf "%%s\\n" "$snapshot" >> "$SNAPSHOT_LOG"\nexec "%s" "$@"\n' "$(real_command jq)" > "$case_dir/fakebin/jq"
+printf '#!/bin/sh\nif [ ! -e "$JQ_LOG" ]; then\n  cp .develop-tools-next.json .config/develop-tools.json\nelse\n  cp .develop-tools-original.json .config/develop-tools.json\nfi\nprintf "jq\\n" >> "$JQ_LOG"\nfor arg do snapshot=$arg; done\nprintf "%%s\\n" "$snapshot" >> "$SNAPSHOT_LOG"\nexec "$FIXTURE_JQ" "$@"\n' > "$case_dir/fakebin/jq"
 chmod +x "$case_dir/fakebin/jq"
 run_resolver ci aba
 [ "$result" -eq 0 ] || fail_test "manifest ABA setup failed: $(cat "$case_dir/stderr")"
@@ -379,7 +389,7 @@ cp "$case_dir/payload/$binary" "$cache_dir/$binary"
 printf '%s\n' "$digest" > "$cache_dir/.sha256"
 # The first jq invocation replaces the manifest before reading it.
 # shellcheck disable=SC2016
-printf '#!/bin/sh\nif [ ! -e "$JQ_LOG" ]; then\n  cp .develop-tools-next.json .config/develop-tools.json\nfi\nprintf "jq\\n" >> "$JQ_LOG"\nexec "%s" "$@"\n' "$(real_command jq)" > "$case_dir/fakebin/jq"
+printf '#!/bin/sh\nif [ ! -e "$JQ_LOG" ]; then\n  cp .develop-tools-next.json .config/develop-tools.json\nfi\nprintf "jq\\n" >> "$JQ_LOG"\nexec "$FIXTURE_JQ" "$@"\n' > "$case_dir/fakebin/jq"
 chmod +x "$case_dir/fakebin/jq"
 run_resolver ci raced
 [ "$result" -ne 0 ] || fail_test 'manifest replacement escaped the snapshot check'
@@ -406,7 +416,7 @@ index=$case_dir/cache/develop-tools/.manifest-$target-$manifest_digest
 [ -f "$index" ] || fail_test 'verified cache did not write a manifest index'
 # The generated script reads JQ_LOG and forwards its arguments.
 # shellcheck disable=SC2016
-printf '#!/bin/sh\nprintf "jq\\n" >> "$JQ_LOG"\nexec "%s" "$@"\n' "$(real_command jq)" > "$case_dir/fakebin/jq"
+printf '#!/bin/sh\nprintf "jq\\n" >> "$JQ_LOG"\nexec "$FIXTURE_JQ" "$@"\n' > "$case_dir/fakebin/jq"
 chmod +x "$case_dir/fakebin/jq"
 run_resolver ci second
 [ "$result" -eq 0 ] || fail_test 'cache hit failed'
@@ -592,13 +602,21 @@ run_resolver ci
 [ "$result" -ne 0 ] || fail_test 'authenticated manifest mismatch passed'
 unset TEST_GITHUB_TOKEN EXPECT_TOKEN
 printf 'ok: authenticated SHA256SUMS and manifest verification\n'
+fi
 
 fixture auth_http
 cat > "$case_dir/server.py" <<'PY'
+import sys
+import time
+
+def trace(step):
+    print(f"readiness {time.time():.6f} server: {step}", file=sys.stderr, flush=True)
+
+trace("Python started")
 import http.server
 import json
 import pathlib
-import sys
+import socketserver
 
 root = pathlib.Path(sys.argv[1])
 asset = sys.argv[2]
@@ -618,7 +636,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.send_error(503)
                 return
             self.send_response(302)
-            self.send_header('Location', f'http://localhost:{self.server.server_port}/blob')
+            self.send_header('Location', f'http://localhost:{self.server.server_address[1]}/blob')
             self.end_headers()
             return
         elif self.path.endswith('/releases/assets/12'):
@@ -637,8 +655,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-server = http.server.HTTPServer(('127.0.0.1', 0), Handler)
-(root / 'port').write_text(str(server.server_port))
+# HTTPServer.server_bind resolves the loopback name before it starts listening.
+server = socketserver.TCPServer(('127.0.0.1', 0), Handler)
+trace("bind/listen complete")
+print(server.server_address[1], flush=True)
+trace("port written")
 server.serve_forever()
 PY
 cat > "$case_dir/fakebin/curl" <<'BASH'
@@ -655,15 +676,56 @@ done
 exec "$REAL_CURL" "${args[@]}"
 BASH
 chmod +x "$case_dir/fakebin/curl"
-python3 -u "$case_dir/server.py" "$case_dir" "$asset" > "$case_dir/server.log" 2>&1 &
+# The server writes one line after bind/listen; if it exits first, the FIFO reaches EOF.
+mkfifo "$case_dir/port" || fail_test 'could not create fake server readiness FIFO'
+(
+  printf 'readiness %s writer: opening FIFO\n' "$(date +%s)" >&2
+  exec > "$case_dir/port" || exit 1
+  printf 'readiness %s writer: FIFO opened\n' "$(date +%s)" >&2
+  exec python3 -u "$case_dir/server.py" "$case_dir" "$asset"
+) 2> "$case_dir/server.log" &
 server_pid=$!
-counter=0
-until [ -s "$case_dir/port" ]; do
-  counter=$((counter + 1))
-  [ "$counter" -lt 100 ] || fail_test 'fake server did not start'
-  /bin/sleep 0.02
-done
-TEST_SERVER_PORT=$(cat "$case_dir/port")
+# Bound both opening and reading the FIFO; report the deadline separately from EOF.
+if TEST_SERVER_PORT=$(python3 -c '
+import signal
+import sys
+import time
+
+def trace(step):
+    print(f"readiness {time.time():.6f} reader: {step}", file=sys.stderr, flush=True)
+
+signal.signal(signal.SIGALRM, lambda *_: sys.exit(124))
+signal.alarm(30)
+try:
+    trace("opening FIFO")
+    with open(sys.argv[1], "rb") as readiness:
+        trace("FIFO opened")
+        port = readiness.readline()
+        trace(f"readline returned {len(port)} bytes")
+except OSError as error:
+    print(error, file=sys.stderr)
+    sys.exit(2)
+signal.alarm(0)
+if not port.endswith(b"\n"):
+    sys.exit(1)
+sys.stdout.buffer.write(port)
+' "$case_dir/port"); then
+  case "$TEST_SERVER_PORT" in
+    ''|*[!0-9]*) fail_test "fake server sent an invalid readiness port: $(cat "$case_dir/server.log")" ;;
+  esac
+else
+  readiness_status=$?
+  if [ "$readiness_status" -eq 124 ]; then
+    printf 'readiness timeout: server process (PID, state, command)\n' >&2
+    ps -o pid= -o stat= -o comm= -p "$server_pid" >&2 || :
+    fail_test "fake server readiness timed out: $(cat "$case_dir/server.log")"
+  fi
+  [ "$readiness_status" -eq 1 ] || fail_test "could not read fake server readiness (exit $readiness_status): $(cat "$case_dir/server.log")"
+  server_exit=0
+  wait "$server_pid" || server_exit=$?
+  server_pid=
+  fail_test "fake server exited before readiness (exit $server_exit): $(cat "$case_dir/server.log")"
+fi
 REAL_CURL=$(real_command curl)
 TEST_GITHUB_TOKEN=fake-token
 run_resolver ci

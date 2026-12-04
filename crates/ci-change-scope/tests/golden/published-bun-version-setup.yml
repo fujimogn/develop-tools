@@ -1,0 +1,58 @@
+jobs:
+  common:
+    steps:
+      - run: develop-docs-check --tracked
+  scope:
+    steps:
+      - run: ci-change-scope
+  bun:
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Resolve Bun version
+        id: develop-bun-version
+        run: |
+          python3 -I - <<'PY'
+          import os, re, sys, tomllib
+          FIXED = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
+          def fail(message):
+              sys.exit("develop-bun-version: " + message)
+          declared = {}
+          try:
+              with open(".config/mise.toml", "rb") as handle:
+                  tools = tomllib.load(handle).get("tools")
+          except FileNotFoundError:
+              pass
+          except (OSError, tomllib.TOMLDecodeError) as error:
+              fail(".config/mise.toml を読めない: %s" % error)
+          else:
+              value = tools.get("bun") if isinstance(tools, dict) else None
+              if not isinstance(value, str) or not FIXED.fullmatch(value):
+                  fail(".config/mise.toml の [tools].bun は固定した x.y.z の文字列にする")
+              declared[".config/mise.toml"] = value
+          try:
+              with open(".tool-versions", encoding="utf-8") as handle:
+                  lines = handle.read().splitlines()
+          except FileNotFoundError:
+              lines = []
+          except (OSError, UnicodeDecodeError) as error:
+              fail(".tool-versions を読めない: %s" % error)
+          for line in lines:
+              fields = line.split("#", 1)[0].split()
+              if fields[:1] == ["bun"]:
+                  if len(fields) != 2 or not FIXED.fullmatch(fields[1]):
+                      fail(".tool-versions の bun は固定した x.y.z を 1 つだけ書く")
+                  if ".tool-versions" in declared:
+                      fail(".tool-versions に bun が複数ある")
+                  declared[".tool-versions"] = fields[1]
+          if not declared:
+              fail("bun の版が .config/mise.toml にも .tool-versions にも無い")
+          if len(set(declared.values())) != 1:
+              fail("bun の版が食い違う: %r" % declared)
+          open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8").write("version=%s\n" % next(iter(declared.values())))
+          PY
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: ${{ steps.develop-bun-version.outputs.version }}
+      - run: bun run test

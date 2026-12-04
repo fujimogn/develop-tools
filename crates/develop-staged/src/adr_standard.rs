@@ -164,7 +164,7 @@ fn missing_adr_numbers(
         .collect()
 }
 
-/// 新規 ADR が標準構造を満たすか。判定は島の docs 検査と共有する（`island_docs::adr`）。
+/// 新規 ADR が標準構造を満たすか。判定は共通の docs 検査と共有する（`island_docs::adr`）。
 fn valid_adr_document(content: &str, number: &str) -> bool {
     island_docs::adr::document_problem(content, number).is_none()
 }
@@ -181,7 +181,7 @@ pub fn inspect(options: &Options, validators: &ArchiveValidators) -> Vec<Issue> 
         )),
         Ok(template) if template != options.canonical_template => issues.push(issue(
             "adr-template-drift",
-            format!("{ADR_TEMPLATE_RELATIVE_PATH} が島の正本と不一致です"),
+            format!("{ADR_TEMPLATE_RELATIVE_PATH} が共通の ADR テンプレートと不一致です"),
         )),
         Ok(_) => {}
     }

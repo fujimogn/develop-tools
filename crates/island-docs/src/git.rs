@@ -213,18 +213,38 @@ impl Repo {
         let basis = self
             .commit_oid(basis, "基準")
             .map_err(|_| "commit link の基準 commit を確認できません".to_owned())?;
-        Ok(prefixes
+        let resolved: Vec<_> = prefixes
             .iter()
-            .map(|prefix| {
-                (
-                    (*prefix).to_owned(),
-                    self.commit_link_prefix(prefix, &basis),
-                )
+            .map(|&prefix| (prefix, self.resolve_commit_link_prefix(prefix)))
+            .collect();
+        let oids: Vec<_> = resolved
+            .iter()
+            .filter_map(|(_, oid)| oid.as_deref().ok())
+            .collect();
+        let mut commit_types = self
+            .batch_commit_types(&oids)
+            .unwrap_or_default()
+            .into_iter();
+        Ok(resolved
+            .into_iter()
+            .map(|(prefix, oid)| {
+                let evidence = oid.and_then(|oid| {
+                    // 一括で確認できなければ、従来の診断を prefix ごとに返す。
+                    let is_commit = match commit_types.next() {
+                        Some(is_commit) => is_commit,
+                        None => self.is_commit_object(&oid)?,
+                    };
+                    if !is_commit {
+                        return Err("commit link は commit 型の object を指してください".to_owned());
+                    }
+                    self.confirm_commit_link_ancestor(&oid, &basis)
+                });
+                (prefix.to_owned(), evidence)
             })
             .collect())
     }
 
-    fn commit_link_prefix(&self, prefix: &str, basis: &str) -> Result<String, String> {
+    fn resolve_commit_link_prefix(&self, prefix: &str) -> Result<String, String> {
         let objects = output_text(
             self.git()
                 .args(["rev-parse", &format!("--disambiguate={prefix}")]),
@@ -237,11 +257,41 @@ impl Repo {
         if objects.next().is_some() {
             return Err("commit link の object を一意に解決できません（曖昧なprefix）".to_owned());
         }
+        Ok(oid.to_owned())
+    }
+
+    fn batch_commit_types(&self, oids: &[&str]) -> Option<Vec<bool>> {
+        if oids.is_empty() {
+            return Some(Vec::new());
+        }
+        let mut child = self
+            .git()
+            .args(["cat-file", "--batch-check=%(objectname) %(objecttype)"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .ok()?;
+        let input: String = oids.iter().map(|oid| format!("{oid}\n")).collect();
+        let mut stdin = child.stdin.take().expect("piped stdin");
+        // 入力が pipe の容量を超えても、出力を同時に読めるようにする。
+        let writer = std::thread::spawn(move || stdin.write_all(input.as_bytes()));
+        let output = child.wait_with_output();
+        writer.join().ok()?.ok()?;
+        let output = output.ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        parse_batch_commit_types(&output.stdout, oids)
+    }
+
+    fn is_commit_object(&self, oid: &str) -> Result<bool, String> {
         let kind = output_text(self.git().args(["cat-file", "-t", oid]))
             .map_err(|_| "commit link の object 型を確認できません".to_owned())?;
-        if kind != "commit" {
-            return Err("commit link は commit 型の object を指してください".to_owned());
-        }
+        Ok(kind == "commit")
+    }
+
+    fn confirm_commit_link_ancestor(&self, oid: &str, basis: &str) -> Result<String, String> {
         let commit = output_text(self.git().args([
             "rev-parse",
             "--verify",
@@ -324,6 +374,28 @@ impl Repo {
 
 fn valid_oid(oid: &str) -> bool {
     (oid.len() == 40 || oid.len() == 64) && oid.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn parse_batch_commit_types(stdout: &[u8], oids: &[&str]) -> Option<Vec<bool>> {
+    let mut lines = std::str::from_utf8(stdout)
+        .ok()?
+        .strip_suffix('\n')?
+        .split('\n');
+    let types = oids
+        .iter()
+        .map(|&expected| {
+            let (oid, kind) = lines.next()?.split_once(' ')?;
+            if oid != expected {
+                return None;
+            }
+            match kind {
+                "commit" => Some(true),
+                "tree" | "blob" | "tag" => Some(false),
+                _ => None,
+            }
+        })
+        .collect::<Option<Vec<_>>>()?;
+    lines.next().is_none().then_some(types)
 }
 
 fn validate_index_file(root: &Path, path: &Path) -> Result<PathBuf, String> {
@@ -438,5 +510,29 @@ mod tests {
             [b"x\ny".to_vec(), Vec::new()]
         );
         assert!(parse_batch(b"aa missing\n", &["aa"]).is_err());
+    }
+
+    #[test]
+    fn batch_commit_types_match_the_requested_objects_in_order() {
+        assert_eq!(
+            parse_batch_commit_types(
+                b"aa commit\nbb blob\ncc tree\ndd tag\n",
+                &["aa", "bb", "cc", "dd"]
+            ),
+            Some(vec![true, false, false, false])
+        );
+    }
+
+    #[test]
+    fn incomplete_or_mismatched_batch_commit_types_require_individual_checks() {
+        for raw in [
+            b"aa commit\n".as_slice(),
+            b"aa commit\nbb missing\n",
+            b"bb commit\naa blob\n",
+            b"aa commit\nbb blob\ncc tree\n",
+            b"aa commit\nbb blob",
+        ] {
+            assert_eq!(parse_batch_commit_types(raw, &["aa", "bb"]), None);
+        }
     }
 }

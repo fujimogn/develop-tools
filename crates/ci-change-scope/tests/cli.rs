@@ -96,6 +96,67 @@ fn cli_selects_light_for_a_document_only_push() {
 }
 
 #[test]
+fn shipper_only_light_scope_admits_the_docs_standard_and_keeps_tool_inputs_heavy() {
+    let repo = scope_repo();
+    let root = repo.path();
+    let before = commit(root, "README.md", "base\n");
+    commit(root, "TODO.md", "task\n");
+    commit(root, "CHANGELOG.md", "record\n");
+    let docs_head = commit(root, "docs/develop-docs.md", "# Documentation standard\n");
+
+    let run = |head: &str, context: &str| {
+        let result = Command::new(env!("CARGO_BIN_EXE_ci-change-scope"))
+            .current_dir(root)
+            .env("GITHUB_EVENT_NAME", "push")
+            .env("FORCED_PUSH", "false")
+            .env("BEFORE_SHA", &before)
+            .env("HEAD_SHA", head)
+            .env("CI_CHANGE_SCOPE_CONTEXT", context)
+            .output()
+            .unwrap();
+        assert!(result.status.success());
+        result.stdout
+    };
+
+    assert_eq!(run(&docs_head, ""), b"light=false\n");
+    for protected in [
+        "docs/develop-operations.md",
+        "docs/claude-commands.md",
+        "docs/develop-docs-copy.md",
+    ] {
+        git(root, &["switch", "--detach", &docs_head]);
+        let head = commit(root, protected, "# Tool input or unverified document\n");
+        git(root, &["revert", "--no-edit", &head]);
+        let protected_head = git(root, &["rev-parse", "HEAD"]);
+        assert_eq!(
+            run(&protected_head, "develop-meta-shipper"),
+            b"light=false\n",
+            "{protected}"
+        );
+    }
+    assert_eq!(run(&docs_head, "develop-meta-shipper"), b"light=true\n");
+    git(root, &["switch", "--detach", &docs_head]);
+    let link_target = git(root, &["rev-parse", "HEAD:README.md"]);
+    git(
+        root,
+        &[
+            "update-index",
+            "--cacheinfo",
+            &format!("120000,{link_target},docs/develop-docs.md"),
+        ],
+    );
+    git(
+        root,
+        &["commit", "-m", "replace the documentation with a symlink"],
+    );
+    let non_document_head = git(root, &["rev-parse", "HEAD"]);
+    assert_eq!(
+        run(&non_document_head, "develop-meta-shipper"),
+        b"light=false\n"
+    );
+}
+
+#[test]
 fn cli_selects_light_for_a_scheduled_or_manual_range() {
     let repo = tempfile::tempdir().unwrap();
     let root = repo.path();

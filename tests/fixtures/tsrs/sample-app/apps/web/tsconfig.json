@@ -1,0 +1,11 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "jsx": "react-jsx",
+    "incremental": true,
+    "rootDirs": [".", "./.react-router/types"],
+    "paths": { "@/*": ["./app/*"] }
+  },
+  "include": [".react-router/types/**/*", "app/**/*", "workers/**/*", "*.ts"],
+  "exclude": ["vendor", "node_modules", "build", ".react-router", "**/*.test.ts"]
+}

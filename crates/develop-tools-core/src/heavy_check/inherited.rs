@@ -50,14 +50,9 @@ impl InheritedSlot {
         {
             return Err(invalid(state));
         }
-        let expected = state.slot().metadata().map_err(|_| invalid(state))?;
         let actual = file.metadata().map_err(|_| invalid(state))?;
         let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
         if !actual.is_file()
-            || actual.dev() != expected.dev()
-            || actual.ino() != expected.ino()
-            || actual.uid() != expected.uid()
-            || actual.mode() != expected.mode()
             || actual.nlink() != 1
             || flags < 0
             || flags & libc::O_ACCMODE != libc::O_RDWR
@@ -68,21 +63,7 @@ impl InheritedSlot {
         // that rejecting an idle slot cannot leave State holding a new lock.
         // Resolve the sibling relative to a retained directory; compare identity
         // and revalidate ancestors before trusting that open.
-        let probe = unsafe {
-            libc::openat(
-                state.queue().as_raw_fd(),
-                c"../slot.lock".as_ptr(),
-                libc::O_RDWR | libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK,
-            )
-        };
-        if probe < 0 {
-            return Err(invalid(state));
-        }
-        let probe = unsafe { File::from_raw_fd(probe) };
-        let identity = probe.metadata().map_err(|_| invalid(state))?;
-        if identity.dev() != expected.dev() || identity.ino() != expected.ino() {
-            return Err(invalid(state));
-        }
+        let probe = state.probe_slot(&file).map_err(|_| invalid(state))?;
         state.validate(&NativeFilesystem)?;
         match flock(probe.as_raw_fd()) {
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}

@@ -1,0 +1,24 @@
+[package]
+name = "develop-tsrs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Validate the pinned tsrs supply and native compiler"
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "check-tsrs"
+path = "src/main.rs"
+
+[dependencies]
+develop-tools-core = { path = "../develop-tools-core" }
+island-secrets = { path = "../island-secrets" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

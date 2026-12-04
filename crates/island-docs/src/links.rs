@@ -2,8 +2,8 @@
 //!
 //! 抽出・解決は移設元の `markdown-local-links.test.ts` の規則: percent-decode、`?query` 除去、
 //! 元文書の dir からの相対解決、repo 外の検出、tracked の file と dir で存在確認、`.md` の fragment は
-//! 見出し anchor と照合。移設元は `/` で始まる path を黙って飛ばしていたが、島では拒否する。
-//! 手元の絶対 path（[`HOST_PATH_PREFIXES`]）は通常拒否し、島の scope 表で許可した repo だけ通す。行番号の fragment
+//! 見出し anchor と照合。`/` で始まる path は拒否する。
+//! 手元の絶対 path（[`HOST_PATH_PREFIXES`]）は通常拒否し、共通の scope 表で許可した repo だけ通す。行番号の fragment
 //! （[`LINE_ANCHOR_PATTERN`]）は見出しと照合しない。
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -108,7 +108,7 @@ pub struct BrokenLink {
 pub enum Resolution {
     /// 外部（scheme 付き、`//host`）。検査しない。
     External,
-    /// 島の scope 表で明示して許可した端末 path。
+    /// 共通の scope 表で明示して許可した端末 path。
     AllowedHostPath,
     /// repo 内の path と、あれば decode 済みの fragment。
     Local {

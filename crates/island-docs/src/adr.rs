@@ -1,8 +1,8 @@
-//! ADR の構造と status 語彙（島の ADR 標準）。
+//! ADR の構造と status 語彙。
 //!
 //! 文書 1 つの判定（[`document_problem`]）と file 名の判定（[`adr_file_number`]）は、
 //! `develop-health` の ADR lane（`check-project-integrity` / staged ADR）と**この 1 か所を共有する**。
-//! 規則は島の ADR 標準の正本（`validAdrDocument` / `adrFileNumber`）と同じ。
+//! 規則は共通の ADR 規約（`validAdrDocument` / `adrFileNumber`）と同じ。
 //! 移設元の `check-docs` の `adr.rs` との差（design §5.5）: status は `superseded` + `superseded-by`
 //! ではなく `superseded by ADR-NNNN` の 1 語、MADR の見出し 6 つではなく `Chosen option:` と
 //! `- Good:` / `- Bad:` / `- Neutral:` の行、索引の状態欄の照合と YAML 構文の検査はしない。
@@ -36,7 +36,7 @@ impl fmt::Display for AdrProblem {
             Self::MissingStatus => f.write_str("frontmatter に status がありません"),
             Self::InvalidStatus(status) => write!(
                 f,
-                "status が島の語彙にありません ({status})。{} か '{ADR_SUPERSEDED_PREFIX}NNNN' にしてください",
+                "未対応の ADR status です ({status})。{} か '{ADR_SUPERSEDED_PREFIX}NNNN' にしてください",
                 ADR_STATUSES.join(" / ")
             ),
             Self::MissingDate => f.write_str("frontmatter に date がありません"),
@@ -130,7 +130,7 @@ pub fn document_problem(content: &str, number: &str) -> Option<AdrProblem> {
     None
 }
 
-/// status が島の語彙か（`superseded by ADR-0001` の形を含む）。
+/// status が共通の ADR 規約で使える値か（`superseded by ADR-0001` の形を含む）。
 pub fn is_valid_status(status: &str) -> bool {
     if ADR_STATUSES.contains(&status) {
         return true;
@@ -318,10 +318,9 @@ mod tests {
         assert_eq!(document_problem(VALID, "0001"), None);
     }
 
-    /// 島の語彙だけを受ける（実装ごとに割れていた `superseded` 単独 + `superseded-by`、単独の
-    /// `superseded`、落とされていた `rejected` / `deprecated` の食い違いを 1 つにする）。
+    /// 共通の ADR 規約で許可する status と、後継 ADR の参照形式を検査する。
     #[test]
-    fn status_follows_the_island_vocabulary() {
+    fn status_follows_the_shared_vocabulary() {
         for status in [
             "proposed",
             "accepted",

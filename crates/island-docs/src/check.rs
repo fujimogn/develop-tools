@@ -423,6 +423,7 @@ fn resident_annotation_findings(input: &Input) -> Vec<Finding> {
 static RESIDENT_ANNOTATION: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"[（(][^（）()\r\n]*[）)]").unwrap());
 
+// Recognize decision notes already present in older documents as well as the current owner form.
 static RESIDENT_NOTE_CONTENT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         r"(?:^|[^0-9])(?:",

@@ -11,6 +11,7 @@ pub const LEGACY_PATH: &str = ".develop-tools.json";
 /// 新旧の両方があるときの失敗の先頭の語。
 pub const DUPLICATED: &str = "manifest_duplicated";
 pub const RESOLVER_PATH: &str = ".develop-tools/resolve";
+pub const CONFIG_RESOLVER_PATH: &str = ".config/develop-tools/resolve";
 pub const LINUX_TARGET: &str = "x86_64-unknown-linux-gnu";
 pub const MACOS_TARGET: &str = "aarch64-apple-darwin";
 /// ADR 番号の契約の欄。値の正本は配る側の台帳で、配布がこの名前のまま写す。
@@ -83,7 +84,7 @@ pub enum Pin<'a> {
     Unpinned,
 }
 
-/// 島の語彙の OS。GitHub の `runner.os` や Release asset の target triple とは混ぜない。
+/// 設定で使う OS 名。GitHub の `runner.os` や Release asset の target triple とは混ぜない。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Platform {
     Linux,
@@ -174,11 +175,21 @@ impl RustCheck {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OxcMode {
+    #[default]
+    Off,
+    Compare,
+    Required,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct BunCi {
     pub dirs: Vec<String>,
     /// install を repo の `ci:install` script に任せる（`true` のとき）。既定は素の `bun install`。
     pub ci_install: bool,
+    pub tsrs_compare: bool,
+    pub oxc: OxcMode,
     pub test: Option<BunTest>,
 }
 
@@ -385,15 +396,40 @@ pub fn ci_declaration(value: &Value) -> Result<Option<CiDeclaration>, String> {
     let bun = match ci.get("bun") {
         None => None,
         Some(bun) => {
-            let bun = stack(bun, "ci.bun", &["dirs", "ciInstall", "test"])?;
+            let bun = stack(
+                bun,
+                "ci.bun",
+                &["dirs", "ciInstall", "test", "tsrsCompare", "oxc"],
+            )?;
             let ci_install = match bun.get("ciInstall") {
                 None => false,
                 Some(Value::Bool(flag)) => *flag,
                 Some(_) => return Err("ci.bun.ciInstall は真偽値でなければなりません".into()),
             };
+            let tsrs_compare = match bun.get("tsrsCompare") {
+                None => false,
+                Some(Value::Bool(flag)) => *flag,
+                Some(_) => return Err("ci.bun.tsrsCompare は真偽値でなければなりません".into()),
+            };
+            let oxc = match bun.get("oxc") {
+                None => OxcMode::Off,
+                Some(Value::String(mode)) => match mode.as_str() {
+                    "off" => OxcMode::Off,
+                    "compare" => OxcMode::Compare,
+                    "required" => OxcMode::Required,
+                    _ => return Err("ci.bun.oxc は off、compare、required のいずれかです".into()),
+                },
+                _ => return Err("ci.bun.oxc は off、compare、required のいずれかです".into()),
+            };
+            let dirs = directories(bun, "ci.bun", "dirs")?;
+            if oxc == OxcMode::Required && dirs.iter().any(|dir| dir.contains(['{', '}'])) {
+                return Err("ci.bun.dirs に hook の展開と衝突する括弧があります".into());
+            }
             Some(BunCi {
-                dirs: directories(bun, "ci.bun", "dirs")?,
+                dirs,
                 ci_install,
+                tsrs_compare,
+                oxc,
                 test: bun.get("test").map(bun_test).transpose()?,
             })
         }
@@ -1381,6 +1417,8 @@ mod tests {
                 bun: Some(BunCi {
                     dirs: vec![".".into()],
                     ci_install: false,
+                    tsrs_compare: false,
+                    oxc: OxcMode::Off,
                     test: None,
                 }),
             })

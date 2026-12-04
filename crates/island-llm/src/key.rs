@@ -1,4 +1,4 @@
-//! 鍵の解決。service account の token を島共通の規則で決め、`op read` で鍵を読む。
+//! 鍵の解決。service account の token を共通の認証規約で決め、`op read` で鍵を読む。
 //! 素の `op`（利用者の画面に承認 dialog を出す）には落ちない。
 
 use std::process::Command;

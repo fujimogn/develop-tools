@@ -1,6 +1,6 @@
 use std::{collections::BTreeSet, env, path::Path};
 
-use ci_change_scope::{Scope, changed_paths, decide_push_scope};
+use ci_change_scope::{Scope, changed_paths, decide_push_scope, decide_shipper_scope};
 
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
@@ -29,7 +29,7 @@ fn main() {
             develop_tools_core::cli_help::Help::new(
                 "ci-change-scope [--help] | --check-dependencies <coverage.json>",
                 "GitHub push または指定 range の全 commit の変更 path を調べ、記録文書だけなら軽い CI を選ぶ。",
-                "環境変数 GITHUB_EVENT_NAME、FORCED_PUSH、BEFORE_SHA、HEAD_SHA から判定し、light=true/false を stdout に出す。schedule / workflow_dispatch は明示 range を受け取り、不明なら false",
+                "環境変数 GITHUB_EVENT_NAME、FORCED_PUSH、BEFORE_SHA、HEAD_SHA から判定し、light=true/false を stdout に出す。CI_CHANGE_SCOPE_CONTEXT=develop-meta-shipper は固定出荷範囲の push 専用。schedule / workflow_dispatch は明示 range を受け取り、不明なら false",
                 "なし。Git 履歴を読み取るだけ",
             )
             .render()
@@ -55,7 +55,14 @@ fn main() {
     } else {
         None
     };
-    let scope = decide_push_scope(&event, forced, &before, &head, paths.as_deref());
+    let scope = if event == "push"
+        && forced == Some(false)
+        && env::var("CI_CHANGE_SCOPE_CONTEXT").as_deref() == Ok("develop-meta-shipper")
+    {
+        decide_shipper_scope(Path::new("."), &before, &head, paths.as_deref())
+    } else {
+        decide_push_scope(&event, forced, &before, &head, paths.as_deref())
+    };
     println!("light={}", scope == Scope::Light);
     if scope == Scope::Heavy {
         eprintln!("ci-change-scope: heavy (disallowed or unknown change scope)");

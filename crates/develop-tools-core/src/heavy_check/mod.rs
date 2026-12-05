@@ -8,6 +8,16 @@ use std::time::{Duration, Instant};
 pub trait Clock {
     fn now(&self) -> Duration;
     fn sleep(&self, duration: Duration);
+
+    #[cfg(target_os = "linux")]
+    fn wait_for_child(
+        &self,
+        _fd: std::os::fd::BorrowedFd<'_>,
+        duration: Duration,
+    ) -> std::io::Result<()> {
+        self.sleep(duration);
+        Ok(())
+    }
 }
 
 pub struct MonotonicClock {
@@ -26,6 +36,15 @@ impl Clock for MonotonicClock {
     }
     fn sleep(&self, duration: Duration) {
         std::thread::sleep(duration);
+    }
+
+    #[cfg(target_os = "linux")]
+    fn wait_for_child(
+        &self,
+        fd: std::os::fd::BorrowedFd<'_>,
+        duration: Duration,
+    ) -> std::io::Result<()> {
+        supervisor::poll_child_exit(fd, Some(duration))
     }
 }
 pub mod queue;
@@ -152,6 +171,8 @@ pub fn run(
             );
         }
         let _signals = Supervision::install()?;
+        #[cfg(target_os = "linux")]
+        let child_wake = supervisor::ChildWake::install()?;
         let (receiver, sender) = supervisor::slot_channel()?;
         let (result_read, result_write) = UnixStream::pair()?;
         let result_fd = result_write.as_raw_fd();
@@ -162,6 +183,8 @@ pub fn run(
             .env(RESULT_FD_ENV, result_fd.to_string());
         sender.configure_worker(&mut command);
         events.configure_worker(&mut command);
+        #[cfg(target_os = "linux")]
+        child_wake.configure_worker(&mut command);
         unsafe {
             command.pre_exec(move || {
                 if libc::fcntl(result_fd, libc::F_SETFD, 0) < 0 {
@@ -174,6 +197,8 @@ pub fn run(
         drop(sender);
         drop(result_write);
         let mut family = Family::new(child, receiver)?;
+        #[cfg(target_os = "linux")]
+        family.set_child_wake(child_wake);
         let mut foreground = match terminal::Foreground::transfer(family.group()) {
             Ok(value) => value,
             Err(error) => {

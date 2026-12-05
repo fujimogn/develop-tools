@@ -212,6 +212,46 @@ fn adopted_other_group_is_reaped_while_family_remains_live() {
     let root = Fixture::new();
     let home = support::directory(&root.path().join("account"));
     let mut runner = Runner::start(&home, "adopted-orphan");
+    let escaped = adopted_other_group(&mut runner);
+    std::fs::write(home.join("exit-orphan"), b"exit").unwrap();
+    assert_reaped(&mut runner, escaped);
+    stop_remaining_group(&mut runner);
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn child_exit_reaps_adopted_orphan_without_a_timer_tick_and_retains_the_slot() {
+    use std::os::fd::AsRawFd;
+
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let root = Fixture::new();
+    let home = support::directory(&root.path().join("account"));
+    let mut runner = Runner::start(&home, "prompt-reap");
+    let escaped = adopted_other_group(&mut runner);
+    runner.until("awaiting-child-exit");
+    assert_eq!(unsafe { libc::kill(escaped, 0) }, 0);
+    std::fs::write(home.join("exit-orphan"), b"exit").unwrap();
+    assert_reaped(&mut runner, escaped);
+
+    let slot =
+        std::fs::File::open(home.join(".cache/develop-tools/heavy-check/slot.lock")).unwrap();
+    assert_eq!(
+        unsafe { libc::flock(slot.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
+        -1
+    );
+    assert_eq!(
+        std::io::Error::last_os_error().raw_os_error(),
+        Some(libc::EWOULDBLOCK)
+    );
+    stop_remaining_group(&mut runner);
+    assert_eq!(
+        unsafe { libc::flock(slot.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
+        0
+    );
+}
+
+#[cfg(target_os = "linux")]
+fn adopted_other_group(runner: &mut Runner) -> i32 {
     runner.until("primary-exited");
     // Both the group member keeping the slot and the escaped orphan report PID.
     while runner
@@ -247,16 +287,33 @@ fn adopted_other_group_is_reaped_while_family_remains_live() {
         assert!(Instant::now() < deadline, "orphan was not adopted");
         std::thread::sleep(Duration::from_millis(10));
     }
-    std::fs::write(home.join("exit-orphan"), b"exit").unwrap();
+    escaped
+}
+
+#[cfg(target_os = "linux")]
+fn assert_reaped(runner: &mut Runner, pid: i32) {
+    // The deadline only detects a hung fixture: its periodic clock stays frozen.
     let deadline = Instant::now() + Duration::from_secs(3);
-    while proc.exists() && Instant::now() < deadline {
+    loop {
+        let result = unsafe { libc::kill(pid, 0) };
+        if result == -1 {
+            assert_eq!(
+                std::io::Error::last_os_error().raw_os_error(),
+                Some(libc::ESRCH)
+            );
+            break;
+        }
         runner.alive();
+        assert!(
+            Instant::now() < deadline,
+            "adopted other-group child remained a zombie"
+        );
         std::thread::sleep(Duration::from_millis(10));
     }
-    assert!(
-        !proc.exists(),
-        "adopted other-group child remained a zombie"
-    );
+}
+
+#[cfg(target_os = "linux")]
+fn stop_remaining_group(runner: &mut Runner) {
     runner.alive();
     assert_eq!(
         unsafe { libc::kill(-runner.group.unwrap(), libc::SIGKILL) },

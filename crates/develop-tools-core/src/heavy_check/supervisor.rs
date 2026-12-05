@@ -4,6 +4,8 @@
 use super::Clock;
 use super::queue::RETRY_INTERVAL;
 use std::io::{self, Read, Write};
+#[cfg(target_os = "linux")]
+use std::os::fd::{AsFd, BorrowedFd};
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
@@ -337,6 +339,119 @@ impl Drop for Supervision {
     }
 }
 
+/// The mask belongs to the single-threaded outer supervisor that installed it.
+#[cfg(target_os = "linux")]
+struct ChildSignalMask {
+    previous: libc::sigset_t,
+    _thread_bound: std::marker::PhantomData<std::rc::Rc<()>>,
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for ChildSignalMask {
+    fn drop(&mut self) {
+        unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, &self.previous, std::ptr::null_mut()) };
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub struct ChildWake {
+    fd: OwnedFd,
+    mask: ChildSignalMask,
+}
+
+#[cfg(target_os = "linux")]
+impl ChildWake {
+    /// Call on the outer supervisor thread before spawning the worker.
+    pub fn install() -> io::Result<Self> {
+        let mut signals: libc::sigset_t = unsafe { std::mem::zeroed() };
+        let mut previous: libc::sigset_t = unsafe { std::mem::zeroed() };
+        unsafe {
+            libc::sigemptyset(&mut signals);
+            libc::sigaddset(&mut signals, libc::SIGCHLD);
+        }
+        let result = unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, &signals, &mut previous) };
+        if result != 0 {
+            return Err(io::Error::from_raw_os_error(result));
+        }
+        let mask = ChildSignalMask {
+            previous,
+            _thread_bound: std::marker::PhantomData,
+        };
+        let fd = unsafe { libc::signalfd(-1, &signals, libc::SFD_CLOEXEC | libc::SFD_NONBLOCK) };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self {
+            fd: unsafe { OwnedFd::from_raw_fd(fd) },
+            mask,
+        })
+    }
+
+    pub fn configure_worker(&self, command: &mut Command) {
+        let previous = self.mask.previous;
+        // The FD is CLOEXEC. Restore the inherited mask separately, before exec.
+        unsafe {
+            command.pre_exec(move || {
+                if libc::sigprocmask(libc::SIG_SETMASK, &previous, std::ptr::null_mut()) == 0 {
+                    Ok(())
+                } else {
+                    Err(io::Error::last_os_error())
+                }
+            });
+        }
+    }
+
+    fn consume(&self) -> io::Result<()> {
+        let mut info = std::mem::MaybeUninit::<libc::signalfd_siginfo>::uninit();
+        let size = std::mem::size_of::<libc::signalfd_siginfo>();
+        loop {
+            let count = unsafe { libc::read(self.fd.as_raw_fd(), info.as_mut_ptr().cast(), size) };
+            if count == size as isize {
+                // SIGCHLD is a standard signal: one pending record is enough
+                // to wake us. The following waitpid loop reaps every ready child.
+                return Ok(());
+            }
+            if count >= 0 {
+                return Err(io::Error::other("incomplete SIGCHLD notification"));
+            }
+            let error = io::Error::last_os_error();
+            match error.kind() {
+                io::ErrorKind::Interrupted => continue,
+                io::ErrorKind::WouldBlock => return Ok(()),
+                _ => return Err(error),
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub fn poll_child_exit(fd: BorrowedFd<'_>, timeout: Option<Duration>) -> io::Result<()> {
+    let mut pollfd = libc::pollfd {
+        fd: fd.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    let timeout = timeout.map(|duration| libc::timespec {
+        tv_sec: duration.as_secs() as _,
+        tv_nsec: duration.subsec_nanos().into(),
+    });
+    let timeout = timeout
+        .as_ref()
+        .map_or(std::ptr::null(), std::ptr::from_ref);
+    let result = unsafe { libc::ppoll(&mut pollfd, 1, timeout, std::ptr::null()) };
+    if result < 0 {
+        let error = io::Error::last_os_error();
+        // Return to the supervisor so cancellation and its deadline are
+        // checked before entering another wait.
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    } else if result > 0 && pollfd.revents & libc::POLLIN == 0 {
+        return Err(io::Error::other("SIGCHLD notification fd not readable"));
+    }
+    Ok(())
+}
+
 /// An unconfirmed group must retain its fixture/state. This value grants no
 /// permission to clean up or to treat the primary child's exit as completion.
 #[derive(Debug)]
@@ -353,6 +468,8 @@ pub struct Family {
     killed: bool,
     receiver: SlotReceiver,
     slot: Option<OwnedFd>,
+    #[cfg(target_os = "linux")]
+    child_wake: Option<ChildWake>,
 }
 impl Family {
     /// The outer supervisor must create the worker with process_group(0).
@@ -375,8 +492,33 @@ impl Family {
             killed: false,
             receiver,
             slot: None,
+            #[cfg(target_os = "linux")]
+            child_wake: None,
         })
     }
+    #[cfg(target_os = "linux")]
+    pub fn set_child_wake(&mut self, child_wake: ChildWake) {
+        self.child_wake = Some(child_wake);
+    }
+
+    fn consume_child_wake(&self) -> io::Result<()> {
+        #[cfg(target_os = "linux")]
+        if let Some(wake) = &self.child_wake {
+            return wake.consume();
+        }
+        Ok(())
+    }
+
+    fn wait_for_progress(&self, clock: &dyn Clock, remaining: Duration) -> io::Result<()> {
+        #[cfg(target_os = "linux")]
+        if let Some(wake) = &self.child_wake {
+            return clock.wait_for_child(wake.fd.as_fd(), RETRY_INTERVAL.min(remaining));
+        }
+        let _ = remaining;
+        clock.sleep(RETRY_INTERVAL);
+        Ok(())
+    }
+
     /// The receiver remains nonblocking for later SCM_RIGHTS polling. Only the
     /// fixed-size start/ACK exchange temporarily uses bounded blocking I/O.
     pub fn start_worker(&self) -> io::Result<()> {
@@ -463,13 +605,19 @@ impl Family {
     ) -> Result<(), UnconfirmedStop> {
         let start = clock.now();
         loop {
+            let notification_ok = self.consume_child_wake().is_ok();
             if self.stopped().unwrap_or(false) {
                 return Ok(());
             }
-            if clock.now().saturating_sub(start) >= budget {
+            let remaining = budget.saturating_sub(clock.now().saturating_sub(start));
+            if remaining.is_zero() {
                 return Err(UnconfirmedStop { group: self.group });
             }
-            clock.sleep(RETRY_INTERVAL);
+            if !notification_ok || self.wait_for_progress(clock, remaining).is_err() {
+                // Recovery must still confirm group disappearance if the
+                // notification FD fails after the worker has started.
+                clock.sleep(RETRY_INTERVAL.min(remaining));
+            }
         }
     }
     /// Cleanup is permitted only after every member has stopped and been reaped.
@@ -499,6 +647,7 @@ impl Family {
                     self.killed = true;
                 }
             }
+            self.consume_child_wake()?;
             if self.stopped()? {
                 return Ok(self
                     .stopping
@@ -517,18 +666,27 @@ impl Family {
                     self.signal(signal, clock)?;
                 }
             }
+            let mut next_check = RETRY_INTERVAL;
+            if !self.killed {
+                if let Some((_, start)) = self.stopping {
+                    next_check = next_check
+                        .min(SIGNAL_GRACE.saturating_sub(clock.now().saturating_sub(start)));
+                }
+            }
             if self.killed || (self.worker_signal.is_some() && self.stopping.is_none()) {
                 // Stop confirmation measures OS progress in real monotonic time;
                 // a test's accelerated grace clock must not shorten this budget.
                 let started = *stop_started.get_or_insert_with(Instant::now);
-                if started.elapsed() >= stop_budget {
+                let remaining = stop_budget.saturating_sub(started.elapsed());
+                if remaining.is_zero() {
                     return Err(io::Error::other(format!(
                         "group {} stop unconfirmed; retain state and slot",
                         self.group
                     )));
                 }
+                next_check = next_check.min(remaining);
             }
-            clock.sleep(RETRY_INTERVAL);
+            self.wait_for_progress(clock, next_check)?;
         }
     }
 }

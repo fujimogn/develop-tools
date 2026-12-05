@@ -271,6 +271,8 @@ fn family_main() -> i32 {
         let home = PathBuf::from(args.next().unwrap());
         let mode = args.next().unwrap();
         let _signals = Supervision::install().unwrap();
+        #[cfg(target_os = "linux")]
+        let child_wake = supervisor::ChildWake::install().unwrap();
         let (receiver, sender) = supervisor::slot_channel().unwrap();
         let mut command = Command::new(executable);
         command
@@ -295,6 +297,8 @@ fn family_main() -> i32 {
             }
         }
         sender.configure_worker(&mut command);
+        #[cfg(target_os = "linux")]
+        child_wake.configure_worker(&mut command);
         let worker = supervisor::spawn(&mut command).unwrap();
         let clock_control = control.map(|(supervisor, descendant)| {
             drop(descendant);
@@ -302,6 +306,8 @@ fn family_main() -> i32 {
         });
         drop(sender);
         let mut family = Family::new(worker, receiver).unwrap();
+        #[cfg(target_os = "linux")]
+        family.set_child_wake(child_wake);
         println!("group:{}", family.group());
         io::stdout().flush().unwrap();
         family.start_worker().unwrap();
@@ -332,6 +338,8 @@ fn family_main() -> i32 {
             let code = wait_preserving_family(&mut family, &clock);
             println!("logical-stopped:{}", clock.now().as_secs());
             code
+        } else if mode == "prompt-reap" {
+            wait_preserving_family(&mut family, &FrozenReapClock)
         } else {
             wait_preserving_family(&mut family, &clock)
         };
@@ -393,7 +401,7 @@ fn family_main() -> i32 {
         if mode == "short" {
             return 0;
         }
-        if mode == "adopted-orphan" {
+        if mode == "adopted-orphan" || mode == "prompt-reap" {
             use std::os::unix::process::CommandExt;
             let mut escaped = Command::new(&executable);
             escaped
@@ -437,7 +445,10 @@ fn family_main() -> i32 {
         }
         return 42;
     }
-    if mode == "closed-slot" || mode == "exit130" || mode == "exit137" {
+    if matches!(
+        mode.to_str(),
+        Some("closed-slot" | "exit130" | "exit137" | "prompt-reap")
+    ) {
         unsafe {
             libc::close(inherited);
         }
@@ -503,6 +514,27 @@ impl Clock for StepClock {
             );
             std::thread::yield_now();
         }
+    }
+}
+
+// Used only by the process fixture. The periodic timer is never released.
+struct FrozenReapClock;
+impl Clock for FrozenReapClock {
+    fn now(&self) -> Duration {
+        Duration::ZERO
+    }
+
+    fn sleep(&self, _: Duration) {
+        println!("awaiting-child-exit");
+        loop {
+            std::thread::park();
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn wait_for_child(&self, fd: std::os::fd::BorrowedFd<'_>, _: Duration) -> io::Result<()> {
+        println!("awaiting-child-exit");
+        develop_tools_core::heavy_check::supervisor::poll_child_exit(fd, None)
     }
 }
 

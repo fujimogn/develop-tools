@@ -50,8 +50,15 @@ The resolver needs `curl`, `tar`, `jq` and `sha256sum` or `shasum`. In GitHub Ac
 | `release` | Advance the declared version files, fast-forward `main` and create a local tag. `release push` publishes them. |
 | `check-release-version` | Before a push, check that the release tag matches the declared version files. |
 | `archive-changelog` | Move older months of `CHANGELOG.md` out of the file and into Git history. |
+| `evidence-figure` | Render comparison cards and layout diagrams from TOML, or check their committed SVG pairs. |
 
 Run a binary with `--help` for its options.
+
+## Generate and check evidence figures
+
+Run `evidence-figure <input.toml> <output.svg>` to render a comparison card or a layout diagram.
+Run `evidence-figure check-dir <directory>` to check the immediate TOML and SVG pairs without writing.
+The check reports missing or stale files and exits nonzero. Select the tool through the repository's pinned resolver.
 
 ## Compare TypeScript diagnostics
 

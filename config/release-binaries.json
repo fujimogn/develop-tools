@@ -13,6 +13,7 @@
     "check-release-version",
     "archive-changelog",
     "release-notes",
+    "evidence-figure",
     "run-heavy-check"
   ]
 }

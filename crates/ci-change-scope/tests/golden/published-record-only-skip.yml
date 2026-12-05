@@ -1,4 +1,4 @@
-# <!-- BEGIN develop-tools:ci-develop:standard v1 sha256=919249c52fa259587d43732722253ddc6a566dd8722510e08041f4d84f65c82f -->
+# <!-- BEGIN develop-tools:ci-develop:standard v1 sha256=bea7f9217b226e963ad037a69419d9a5eefea7a1854ececf0750990a5b446485 -->
 name: CI (develop)
 
 # develop の push と PR で走らせる軽い CI の標準の区画。develop-sync が .config/develop-tools.json の ci 宣言から作る。
@@ -37,7 +37,10 @@ jobs:
           version=8.30.1
           archive="gitleaks_${version}_linux_x64.tar.gz"
           checksum=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
-          curl --help all | grep -q -- --retry-all-errors || { echo 'curl requires --retry-all-errors' >&2; exit 1; }
+          curl_help=$(curl --help all)
+          grep -q -- --retry-all-errors <<CURL_HELP || { echo 'curl requires --retry-all-errors' >&2; exit 1; }
+          $curl_help
+          CURL_HELP
           token="${GITHUB_TOKEN:-${GH_TOKEN:-}}"
           if [ -n "$token" ]; then
             command -v jq >/dev/null || { echo 'jq is required for authenticated release download' >&2; exit 1; }

@@ -184,12 +184,26 @@ pub enum OxcMode {
 }
 
 #[derive(Debug, PartialEq, Eq)]
+pub enum OxcCompareMode {
+    ExistingEntrypoint { step: String },
+    ManagedStep,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct OxcComparePlacement {
+    pub workflow: String,
+    pub job: String,
+    pub mode: OxcCompareMode,
+}
+
+#[derive(Debug, PartialEq, Eq)]
 pub struct BunCi {
     pub dirs: Vec<String>,
     /// install を repo の `ci:install` script に任せる（`true` のとき）。既定は素の `bun install`。
     pub ci_install: bool,
     pub tsrs_compare: bool,
     pub oxc: OxcMode,
+    pub oxc_compare_placement: Option<OxcComparePlacement>,
     pub test: Option<BunTest>,
 }
 
@@ -399,7 +413,14 @@ pub fn ci_declaration(value: &Value) -> Result<Option<CiDeclaration>, String> {
             let bun = stack(
                 bun,
                 "ci.bun",
-                &["dirs", "ciInstall", "test", "tsrsCompare", "oxc"],
+                &[
+                    "dirs",
+                    "ciInstall",
+                    "test",
+                    "tsrsCompare",
+                    "oxc",
+                    "oxcComparePlacement",
+                ],
             )?;
             let ci_install = match bun.get("ciInstall") {
                 None => false,
@@ -430,6 +451,17 @@ pub fn ci_declaration(value: &Value) -> Result<Option<CiDeclaration>, String> {
                 ci_install,
                 tsrs_compare,
                 oxc,
+                oxc_compare_placement: bun
+                    .get("oxcComparePlacement")
+                    .map(|value| {
+                        if oxc == OxcMode::Required {
+                            return Err(
+                                "ci.bun.oxcComparePlacement は compare または off 専用です".into(),
+                            );
+                        }
+                        oxc_compare_placement(value)
+                    })
+                    .transpose()?,
                 test: bun.get("test").map(bun_test).transpose()?,
             })
         }
@@ -589,6 +621,59 @@ fn stack<'a>(
         Some(key) => Err(format!("{name}.{key} は未知の欄です")),
         None => Ok(object),
     }
+}
+
+fn oxc_compare_placement(value: &Value) -> Result<OxcComparePlacement, String> {
+    const FIELD: &str = "ci.bun.oxcComparePlacement";
+    let object = stack(value, FIELD, &["mode", "workflow", "job", "step"])?;
+    let text = |key| {
+        object
+            .get(key)
+            .and_then(Value::as_str)
+            .filter(|value| !value.trim().is_empty() && !value.chars().any(char::is_control))
+            .ok_or_else(|| format!("{FIELD}.{key} は空でない1行の文字列にしてください"))
+    };
+    let workflow = text("workflow")?;
+    let workflow = workflow
+        .strip_prefix(".github/workflows/")
+        .unwrap_or(workflow);
+    let (stem, extension) = workflow.rsplit_once('.').unwrap_or_default();
+    if stem.is_empty()
+        || stem.starts_with('.')
+        || !matches!(extension, "yml" | "yaml")
+        || !stem
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+    {
+        return Err(format!(
+            "{FIELD}.workflow は .github/workflows 直下の YAML を指定してください"
+        ));
+    }
+    let job = text("job")?;
+    if !job
+        .bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
+    {
+        return Err(format!(
+            "{FIELD}.job は workflow の job ID を指定してください"
+        ));
+    }
+    let mode = match text("mode")? {
+        "existing-entrypoint" => OxcCompareMode::ExistingEntrypoint {
+            step: text("step")?.to_owned(),
+        },
+        "managed-step" if !object.contains_key("step") => OxcCompareMode::ManagedStep,
+        _ => {
+            return Err(format!(
+                "{FIELD}.mode は既存 step を指定する existing-entrypoint または step を省く managed-step にしてください"
+            ));
+        }
+    };
+    Ok(OxcComparePlacement {
+        workflow: workflow.to_owned(),
+        job: job.to_owned(),
+        mode,
+    })
 }
 
 /// repo 直下からの相対 directory を重複なしの空でない配列で読む。
@@ -1419,6 +1504,7 @@ mod tests {
                     ci_install: false,
                     tsrs_compare: false,
                     oxc: OxcMode::Off,
+                    oxc_compare_placement: None,
                     test: None,
                 }),
             })

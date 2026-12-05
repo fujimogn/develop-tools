@@ -34,6 +34,11 @@ name = "changelog-migrate"
 path = "src/bin/changelog-migrate.rs"
 test = false
 
+[[bin]]
+name = "evidence-figure"
+path = "src/bin/evidence-figure.rs"
+test = false
+
 [dependencies]
 develop-tools-core = { path = "../develop-tools-core" }
 island-llm = { path = "../island-llm" }

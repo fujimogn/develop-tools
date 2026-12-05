@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.26] - 2026-12-05
+
+### Added
+
+- Add `evidence-figure` to render comparison cards and layout diagrams from TOML and check committed SVGs byte for byte. Comparison decisions use exact decimal arithmetic at the A/A noise boundary.
+
 ## [0.6.25] - 2026-12-04
 
 This release includes the changes from 0.6.24, which did not produce release artifacts.

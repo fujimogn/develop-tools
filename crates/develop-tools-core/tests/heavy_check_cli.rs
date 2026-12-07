@@ -1,4 +1,3 @@
-#[path = "support/heavy_check.rs"]
 #[allow(dead_code)]
 mod support;
 
@@ -388,8 +387,8 @@ fn headless_state_refusal_reports_the_reason_and_a_safe_next_action() {
     ] {
         let output = output_for(&home);
         let stderr = String::from_utf8(output.stderr).unwrap();
-        assert_eq!(output.status.code(), Some(75), "{stderr}");
-        assert!(output.stdout.is_empty(), "{stderr}");
+        assert_eq!(output.status.code(), Some(0), "{stderr}");
+        assert_eq!(output.stdout, b"body\n", "{stderr}");
         let diagnostic = stderr
             .lines()
             .find(|line| line.contains(code))
@@ -397,13 +396,51 @@ fn headless_state_refusal_reports_the_reason_and_a_safe_next_action() {
         assert!(diagnostic.contains(&format!("{component:?}")), "{stderr}");
         assert!(diagnostic.contains(action), "{stderr}");
         assert!(diagnostic.contains("set HOME"), "{stderr}");
-        assert!(stderr.contains("tests not run"), "{stderr}");
+        assert!(diagnostic.contains("running without a slot"), "{stderr}");
+        assert!(!stderr.contains("tests not run"), "{stderr}");
         assert!(!stderr.contains(&home.display().to_string()), "{stderr}");
     }
 
     let output = output_for(&home);
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     assert_eq!(output.stdout, b"body\n");
+}
+
+#[test]
+fn unmapped_root_and_home_owners_warn_and_run_without_a_slot() {
+    let home = support::fixture();
+    let mut command = support::harness_command();
+    command
+        .arg("--cli-fixture")
+        .arg(home.path())
+        .arg("unmapped-ancestors")
+        .env("GITHUB_ACTIONS", "false")
+        .process_group(0)
+        .args(["--", "/bin/sh", "-c", "printf PAYLOAD_RAN; exit 37"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let read = events(&mut command);
+    let output = command.output().unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(37), "{stderr}");
+    assert_eq!(output.stdout, b"PAYLOAD_RAN");
+    let warnings: Vec<_> = stderr
+        .lines()
+        .filter(|line| line.contains("warning:"))
+        .collect();
+    assert_eq!(warnings.len(), 1, "{stderr}");
+    assert!(warnings[0].contains("heavy_check_state_owner"), "{stderr}");
+    assert!(warnings[0].contains("running without a slot"), "{stderr}");
+    assert!(!stderr.contains("tests not run"), "{stderr}");
+    assert!(!home.path().join(".cache").exists());
+    let events = read_events(read);
+    assert!(events.iter().all(|event| event["event"] != "acquired"));
+    assert!(events.iter().all(|event| event["event"] != "queued"));
+    let end = events.last().unwrap();
+    assert_eq!(end["event"], "completed");
+    assert_eq!(end["executed"], true);
+    assert_eq!(end["rawExit"], 37);
+    assert_eq!(end["context"], "state-unavailable");
 }
 
 #[test]
@@ -435,7 +472,7 @@ fn raw_status_and_private_diagnostics() {
 }
 
 #[test]
-fn ci_never_prepares_state_and_unsafe_root_never_falls_back() {
+fn ci_never_prepares_state_and_unsafe_cache_is_never_used() {
     use std::os::unix::fs::symlink;
     let home = support::fixture();
     let sandbox = support::directory(&home.path().join("sandbox"));
@@ -443,17 +480,18 @@ fn ci_never_prepares_state_and_unsafe_root_never_falls_back() {
     let mut local = fixture_cli(home.path(), false);
     local
         .env("HOME", &sandbox)
-        .args(["/bin/sh", "-c", "printf SHOULD_NOT_RUN"]);
+        .args(["/bin/sh", "-c", "printf local"]);
     let read = events(&mut local);
     let output = supervisor::spawn(&mut local)
         .unwrap()
         .wait_with_output()
         .unwrap();
-    assert_eq!(output.status.code(), Some(75));
-    assert!(output.stdout.is_empty());
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(output.stdout, b"local");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("running without a slot"));
     let ev = read_events(read);
-    assert_eq!(ev.last().unwrap()["event"], "unavailable");
-    assert_eq!(ev.last().unwrap()["executed"], false);
+    assert_eq!(ev.last().unwrap()["event"], "completed");
+    assert_eq!(ev.last().unwrap()["executed"], true);
     assert!(!sandbox.join(".cache").exists());
     let mut ci = fixture_cli(home.path(), false);
     ci.env("GITHUB_ACTIONS", "true")

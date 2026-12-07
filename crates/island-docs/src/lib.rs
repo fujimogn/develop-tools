@@ -17,6 +17,7 @@ pub mod check;
 pub mod constants;
 pub mod docs;
 pub mod emoji;
+pub mod folder_tables;
 pub mod git;
 pub mod links;
 pub mod markdown;

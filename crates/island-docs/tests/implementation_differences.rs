@@ -231,8 +231,6 @@ fn escaped_fragments_match_html_anchors() {
 #[test]
 fn commit_link_syntax_is_checked_without_git_and_fenced_examples_are_ignored() {
     use island_docs::records::{ChangelogStyle, FindingKind, changelog_format_with_style};
-    let document =
-        |body: &str| format!("# Changelog\n> 古い分は git 履歴に任せる。\n\n## 2026-09\n{body}\n");
     let link = "[abcdef0](https://github.com/owner/repo/commit/abcdef0)";
     for style in [
         ChangelogStyle::Parenthesized,
@@ -240,13 +238,21 @@ fn commit_link_syntax_is_checked_without_git_and_fenced_examples_are_ignored() {
         ChangelogStyle::ParenthesizedEn,
         ChangelogStyle::StampedEn,
         ChangelogStyle::Compact,
+        ChangelogStyle::KeepAChangelog,
     ] {
+        let document = |body: &str| match style {
+            ChangelogStyle::KeepAChangelog => format!(
+                "# Changelog\n\n## [Unreleased]\n\n## [1.2.3] - 2026-09-30\n\n### Fixed\n\n{body}\n"
+            ),
+            _ => format!("# Changelog\n> 古い分は git 履歴に任せる。\n\n## 2026-09\n{body}\n"),
+        };
         let item = match style {
             ChangelogStyle::Parenthesized => "- **成果（2026-09-30）**: 要約。",
             ChangelogStyle::Stamped => "- **成果（2026-09-30/⏳）**: 要約。",
             ChangelogStyle::ParenthesizedEn => "- **Result (2026-09-30)**: Summary.",
             ChangelogStyle::StampedEn => "- **Result (2026-09-30/⏳)**: Summary.",
             ChangelogStyle::Compact => "- **成果** 2026-09-30 ⏳: 要約。",
+            ChangelogStyle::KeepAChangelog => "- Fix the command.",
         };
         for body in [
             format!("{item} {link} 後置"),

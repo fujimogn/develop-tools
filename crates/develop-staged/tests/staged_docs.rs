@@ -105,7 +105,7 @@ fn checker_reads_staged_content_instead_of_working_tree_content() {
 }
 
 #[test]
-fn checker_warns_for_a_long_todo_item_without_rejecting_it() {
+fn checker_accepts_a_long_todo_item_without_a_warning() {
     let repo = repository();
     let long_summary = "概要".repeat(320);
     let todo = format!(
@@ -117,8 +117,7 @@ fn checker_warns_for_a_long_todo_item_without_rejecting_it() {
     let output = run_checker(repo.path(), &[]);
     assert_eq!(output.status.code(), Some(0));
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("warning"), "{stderr}");
-    assert!(stderr.contains("500"), "{stderr}");
+    assert!(stderr.is_empty(), "{stderr}");
 }
 
 #[test]
@@ -827,4 +826,36 @@ fn archive_cli_rejects_invalid_language_without_writing() {
     assert_eq!(out.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&out.stderr).contains("language"));
     assert_eq!(fs::read_to_string(&path).unwrap(), original);
+}
+
+#[test]
+fn public_changelog_validates_the_index_and_rejects_reference_definitions() {
+    let repo = repository();
+    let config = repo.path().join(".config/develop-tools.json");
+    let changelog = repo.path().join("CHANGELOG.md");
+    let valid = "# Changelog\n\n## [Unreleased]\n\n### Added\n\n- Add [the guide](https://example.com/guide).\n\n~~~md\n[Unreleased]: https://example.com/sample\n~~~\n\n## [1.2.3] - 2026-11-09\n\n### Fixed\n\n- Fix setup.\n";
+    write_manifest(
+        repo.path(),
+        r#"{"release":{"changelogStamp":true,"changelogFormat":"keep-a-changelog","notes":{"mode":"changelog-section","language":"en"}}}"#,
+    );
+    fs::write(&changelog, valid).unwrap();
+    git_ok(
+        repo.path(),
+        &["add", "CHANGELOG.md", ".config/develop-tools.json"],
+    );
+    fs::write(&config, "{}").unwrap();
+    fs::write(&changelog, "broken working tree").unwrap();
+    let output = run_checker(repo.path(), &[]);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+
+    fs::write(
+        &changelog,
+        format!("{valid}\n[Unreleased]: https://example.com/compare/v1.2.3...HEAD\n"),
+    )
+    .unwrap();
+    git_ok(repo.path(), &["add", "CHANGELOG.md"]);
+    let output = run_checker(repo.path(), &[]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("reference definition"), "{stderr}");
 }

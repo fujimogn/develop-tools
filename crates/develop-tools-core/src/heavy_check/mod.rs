@@ -88,7 +88,7 @@ pub fn run(
             crate::cli_help::Help::new(
                 "run-heavy-check [--executor-context=headless-sandbox] [--] <command...>",
                 "Run one heavy-check family with account-wide FIFO admission.",
-                "host slots from ~/.config/develop-tools/heavy-check-slot.json (OS account home); one slot if missing or unreadable; load is recorded only; GITHUB_ACTIONS=true runs directly",
+                "host slots from ~/.config/develop-tools/heavy-check-slot.json (OS account home); one slot if missing or unreadable; load is recorded only; warn and run without a slot when safe state cannot be prepared for a new check; GITHUB_ACTIONS=true runs directly",
                 "account cache tickets and locks, plus wait time and one-minute load in ~/.cache/develop-tools/heavy-check/wait.jsonl; diagnostics on stderr only",
             )
             .exit("payload code (local 75 maps to 1); signal 128+signal; unavailable 75")
@@ -312,13 +312,25 @@ fn worker(
     } else {
         "host"
     };
-    if !ci {
-        let mut state = if headless {
+    let state = if ci {
+        None
+    } else {
+        let prepared = if headless {
             state::prepare_headless(source, hooks)
         } else {
             state::prepare(source, &StateLayout::default(), hooks)
+        };
+        match prepared {
+            Ok(state) => Some(state),
+            Err(error) if std::env::var_os(inherited::SLOT_FD_ENV).is_none() => {
+                eprintln!("run-heavy-check: warning: {error}; running without a slot");
+                context = "state-unavailable";
+                None
+            }
+            Err(error) => return Err(io::Error::other(error)),
         }
-        .map_err(io::Error::other)?;
+    };
+    if let Some(mut state) = state {
         if let Scope::Isolated { account_errno } = state.scope() {
             eprintln!("account state write denied (errno {account_errno}); using isolated HOME");
             isolated = true;
@@ -374,8 +386,10 @@ fn worker(
     let acquired = clock.now();
     let acquired_tick = monotonic_ms();
     let wait = acquired.saturating_sub(start).as_millis();
-    eprintln!("acquired after {}s", wait / 1000);
-    events.emit(json!({"event":"acquired", "lockWaitMs":wait, "checkMs":0, "executed":false, "isolated":isolated, "context":context}));
+    if ci || inherited.is_some() {
+        eprintln!("acquired after {}s", wait / 1000);
+        events.emit(json!({"event":"acquired", "lockWaitMs":wait, "checkMs":0, "executed":false, "isolated":isolated, "context":context}));
+    }
     let mut command = Command::new(&args[0]);
     command
         .args(&args[1..])

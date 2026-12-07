@@ -903,3 +903,104 @@ pathIgnorePatterns = ["docs/reviews", "docs/reviews/**"]
         fs::write(file, before).unwrap();
     }
 }
+
+const PLATFORM_CHECK: &str = include_str!("golden/dotfiles-platform-check.yml");
+const PLATFORM_COVERAGE: &str = "reusable-non-push:.github/workflows/platform-check.yml:check";
+const BASE_COVERAGE: &[&str] = &[
+    "bun:0",
+    "custom:0",
+    "package:package.json:test",
+    "source:test.ts",
+];
+
+fn run_dependency_cli(root: &Path, workflow: &str, coverage: &[&str]) -> std::process::Output {
+    fs::write(root.join(".github/workflows/platform-check.yml"), workflow).unwrap();
+    fs::write(
+        root.join("coverage.json"),
+        serde_json::to_vec(coverage).unwrap(),
+    )
+    .unwrap();
+    git(root, &["add", "-A"]);
+    output_retrying_text_file_busy(
+        Command::new(env!("CARGO_BIN_EXE_ci-change-scope"))
+            .current_dir(root)
+            .args(["--check-dependencies", "coverage.json"]),
+    )
+    .unwrap()
+}
+
+#[test]
+fn dotfiles_reusable_platform_check_requires_explicit_coverage() {
+    let repo = fixture("console.log('ok');\n");
+    let mut coverage = BASE_COVERAGE.to_vec();
+    coverage.push(PLATFORM_COVERAGE);
+    let output = run_dependency_cli(repo.path(), PLATFORM_CHECK, &coverage);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+
+    for wrong_coverage in [
+        BASE_COVERAGE.to_vec(),
+        [
+            coverage.as_slice(),
+            &["reusable-non-push:.github/workflows/unused.yml:check"],
+        ]
+        .concat(),
+    ] {
+        let output = run_dependency_cli(repo.path(), PLATFORM_CHECK, &wrong_coverage);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("adapter coverage mismatch"),
+            "{output:?}"
+        );
+    }
+}
+
+#[test]
+fn reusable_job_coverage_cannot_override_push_or_unproven_events() {
+    let repo = fixture("console.log('ok');\n");
+    let mut coverage = BASE_COVERAGE.to_vec();
+    coverage.push(PLATFORM_COVERAGE);
+    for events in [
+        "on: [workflow_dispatch, push]",
+        "on:\n  workflow_call:\n  push:\n    branches: [main]",
+        "on: []",
+        "on: {}",
+        "on: [workflow_call, 123]",
+        "on: release",
+        "",
+    ] {
+        let workflow =
+            PLATFORM_CHECK.replace("on:\n  workflow_dispatch:\n  workflow_call:", events);
+        let output = run_dependency_cli(repo.path(), &workflow, &coverage);
+        assert_eq!(output.status.code(), Some(1), "{events}: {output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr)
+                .contains("unproven reusable job: .github/workflows/platform-check.yml:check"),
+            "{events}: {output:?}"
+        );
+    }
+}
+
+#[test]
+fn push_caller_cannot_reach_an_excluded_reusable_workflow() {
+    let repo = fixture("console.log('ok');\n");
+    fs::write(
+        repo.path().join(".github/workflows/push-caller.yml"),
+        "on: push\njobs:\n  caller:\n    uses: ./.github/workflows/platform-check.yml\n",
+    )
+    .unwrap();
+    let coverage = [
+        BASE_COVERAGE,
+        &[
+            PLATFORM_COVERAGE,
+            "reusable-non-push:.github/workflows/push-caller.yml:caller",
+        ],
+    ]
+    .concat();
+    let output = run_dependency_cli(repo.path(), PLATFORM_CHECK, &coverage);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("unproven reusable job: .github/workflows/push-caller.yml:caller"),
+        "{output:?}"
+    );
+}

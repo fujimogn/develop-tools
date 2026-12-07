@@ -1,4 +1,3 @@
-#[path = "support/heavy_check.rs"]
 mod support;
 
 use develop_tools_core::heavy_check::state::*;

@@ -8,6 +8,9 @@
 
 use std::str;
 
+use develop_core::develop_tools_manifest::{ChangelogFormat, NotesLanguage};
+use develop_core::public_changelog::PublicChangelog;
+
 use crate::check::Input;
 use crate::constants::{
     CHANGELOG_MAX_BYTES, CHANGELOG_PATH, TODO_MAX_BYTES, TODO_PATH, TODO_SECTIONS,
@@ -28,7 +31,7 @@ pub struct Finding {
     pub message: String,
 }
 
-pub const TODO_ITEM_WARNING_BYTES: usize = 500;
+pub const CHANGELOG_ITEM_WARNING_BYTES: usize = 500;
 
 fn item_body_bytes(lines: &[&str], start: usize, end: usize) -> usize {
     let mut item_end = end;
@@ -79,11 +82,10 @@ pub fn inspect_todo(content: &[u8]) -> Vec<Finding> {
     findings
 }
 
-/// TODO.md の形式（容量上限は含めない）。`- [x]` は error、500 byte 超の項目は warning。
+/// TODO.md の形式（容量上限は含めない）。`- [x]` は error。
 pub fn todo_format(text: &str) -> Vec<Finding> {
     let mut findings = Vec::new();
-    let lines = text.split('\n').collect::<Vec<_>>();
-    for (index, line) in lines.iter().enumerate() {
+    for (index, line) in text.split('\n').enumerate() {
         let line_number = index + 1;
         let trimmed = line.trim_start_matches([' ', '\t']);
         if trimmed.starts_with("- [x]") || trimmed.starts_with("- [X]") {
@@ -91,32 +93,6 @@ pub fn todo_format(text: &str) -> Vec<Finding> {
                 FindingKind::Error,
                 Some(line_number),
                 "TODO.md に完了済みの - [x] 項目を残せません（未完了だけを置いてください）",
-            ));
-        }
-        if !line.starts_with("- ") {
-            continue;
-        }
-
-        let end = lines
-            .iter()
-            .enumerate()
-            .skip(index + 1)
-            .find(|(_, continuation)| {
-                continuation.starts_with("- ")
-                    || continuation
-                        .trim_start_matches([' ', '\t'])
-                        .starts_with('#')
-            })
-            .map(|(continuation_index, _)| continuation_index)
-            .unwrap_or(lines.len());
-        let bytes = item_body_bytes(&lines, index, end);
-        if bytes > TODO_ITEM_WARNING_BYTES {
-            findings.push(finding(
-                FindingKind::Warning,
-                Some(line_number),
-                format!(
-                    "TODO.md の項目が warning 目安 {TODO_ITEM_WARNING_BYTES} bytes を超えています: {bytes} bytes"
-                ),
             ));
         }
     }
@@ -130,16 +106,27 @@ pub enum ChangelogStyle {
     Stamped,
     ParenthesizedEn,
     StampedEn,
+    KeepAChangelog,
     /// 旧形式の比較試験用。宣言からは選ばない。
     Compact,
 }
 
 impl ChangelogStyle {
-    pub fn from_language(
-        enabled: bool,
-        language: develop_core::develop_tools_manifest::NotesLanguage,
-    ) -> Self {
-        use develop_core::develop_tools_manifest::NotesLanguage;
+    pub fn from_format(format: ChangelogFormat, enabled: bool, language: NotesLanguage) -> Self {
+        match format {
+            ChangelogFormat::Monthly => Self::from_language(enabled, language),
+            ChangelogFormat::KeepAChangelog => Self::KeepAChangelog,
+        }
+    }
+
+    pub fn format(self) -> ChangelogFormat {
+        match self {
+            Self::KeepAChangelog => ChangelogFormat::KeepAChangelog,
+            _ => ChangelogFormat::Monthly,
+        }
+    }
+
+    pub fn from_language(enabled: bool, language: NotesLanguage) -> Self {
         match (enabled, language) {
             (false, NotesLanguage::Ja) => Self::Parenthesized,
             (true, NotesLanguage::Ja) => Self::Stamped,
@@ -148,10 +135,9 @@ impl ChangelogStyle {
         }
     }
 
-    pub fn language(self) -> develop_core::develop_tools_manifest::NotesLanguage {
-        use develop_core::develop_tools_manifest::NotesLanguage;
+    pub fn language(self) -> NotesLanguage {
         match self {
-            Self::ParenthesizedEn | Self::StampedEn => NotesLanguage::En,
+            Self::ParenthesizedEn | Self::StampedEn | Self::KeepAChangelog => NotesLanguage::En,
             _ => NotesLanguage::Ja,
         }
     }
@@ -184,14 +170,17 @@ pub fn inspect_changelog_with_style(content: &[u8], style: ChangelogStyle) -> Ve
 
     let mut findings = Vec::new();
     if content.len() > CHANGELOG_MAX_BYTES {
-        findings.push(finding(
-            FindingKind::Error,
-            None,
-            format!(
+        let message = match style {
+            ChangelogStyle::KeepAChangelog => format!(
+                "CHANGELOG.md exceeds {CHANGELOG_MAX_BYTES} bytes: {} bytes. Shorten the public changelog.",
+                content.len()
+            ),
+            _ => format!(
                 "CHANGELOG.md が上限 {CHANGELOG_MAX_BYTES} bytes を超えています: {} bytes。archive-changelog を実行してください",
                 content.len()
             ),
-        ));
+        };
+        findings.push(finding(FindingKind::Error, None, message));
     }
 
     findings.extend(changelog_format_with_style(text, style));
@@ -258,6 +247,14 @@ pub fn changelog_format_with_style(text: &str, style: ChangelogStyle) -> Vec<Fin
             Some(1),
             "CHANGELOG.md の1行目は # Changelog で始めてください",
         ));
+    }
+
+    if style == ChangelogStyle::KeepAChangelog {
+        if let Err(message) = PublicChangelog::parse(text) {
+            findings.push(finding(FindingKind::Error, None, message));
+        }
+        findings.extend(commit_link_format_findings(text));
+        return findings;
     }
 
     let fenced = fence_mask(&lines);
@@ -371,6 +368,7 @@ pub fn changelog_format_with_style(text: &str, style: ChangelogStyle) -> Vec<Fin
             ChangelogStyle::Compact => develop_core::changelog_title::parse_legacy_compact(line)
                 .map(|(date, _)| date.to_owned())
                 .ok_or_else(|| "release.changelogStamp の旧い短形項目が不正です".to_owned()),
+            ChangelogStyle::KeepAChangelog => unreachable!("public changelog is validated above"),
         };
         match parsed {
             Ok(date) => {
@@ -416,20 +414,24 @@ pub fn changelog_format_with_style(text: &str, style: ChangelogStyle) -> Vec<Fin
             .min()
             .unwrap_or(lines.len());
         let bytes = item_body_bytes(&lines, *index, end);
-        if bytes > TODO_ITEM_WARNING_BYTES {
+        if bytes > CHANGELOG_ITEM_WARNING_BYTES {
             findings.push(finding(
                 FindingKind::Warning,
                 Some(index + 1),
                 format!(
-                    "CHANGELOG.md の項目が warning 目安 {TODO_ITEM_WARNING_BYTES} bytes を超えています: {bytes} bytes"
+                    "CHANGELOG.md の項目が warning 目安 {CHANGELOG_ITEM_WARNING_BYTES} bytes を超えています: {bytes} bytes"
                 ),
             ));
         }
     }
-    findings.extend(changelog_commit_links(text).into_iter().filter_map(|(line, link)| {
-        link.err().map(|_| finding(FindingKind::Error, Some(line), "commit link の形式が不正です（成果の先頭行の末尾に同じSHAのHTTPS linkを1本だけ置いてください）"))
-    }));
+    findings.extend(commit_link_format_findings(text));
     findings
+}
+
+fn commit_link_format_findings(text: &str) -> impl Iterator<Item = Finding> + '_ {
+    changelog_commit_links(text).into_iter().filter_map(|(line, link)| {
+        link.err().map(|_| finding(FindingKind::Error, Some(line), "commit link の形式が不正です（成果の先頭行の末尾に同じSHAのHTTPS linkを1本だけ置いてください）"))
+    })
 }
 
 fn finding(kind: FindingKind, line: Option<usize>, message: impl Into<String>) -> Finding {
@@ -602,7 +604,7 @@ pub fn todo_layout(text: &str) -> Vec<(usize, &'static str)> {
 }
 
 /// repo 直下の TODO.md / CHANGELOG.md の形式を検査する（容量上限は [`crate::check`] が表で見る）。
-/// 500 byte 超の項目の warning は pre-commit（`check-staged-docs`）だけが出し、ここでは数えない。
+/// CHANGELOG 項目の warning は pre-commit（`check-staged-docs`）で表示する。
 pub fn check(input: &Input) -> Vec<RuleFinding> {
     let mut findings = Vec::new();
     for (path, text) in input.snapshot.markdown() {
@@ -613,7 +615,11 @@ pub fn check(input: &Input) -> Vec<RuleFinding> {
                 Rule::Changelog,
                 changelog_format_with_style(
                     text,
-                    ChangelogStyle::from_language(input.changelog_stamp, input.changelog_language),
+                    ChangelogStyle::from_format(
+                        input.changelog_format,
+                        input.changelog_stamp,
+                        input.changelog_language,
+                    ),
                 ),
             ),
             _ => continue,
@@ -635,7 +641,7 @@ pub fn check(input: &Input) -> Vec<RuleFinding> {
             });
         }
         if rule == Rule::Changelog {
-            if input.changelog_stamp {
+            if input.changelog_stamp && input.changelog_format == ChangelogFormat::Monthly {
                 let lines: Vec<&str> = text.lines().collect();
                 let fenced = fence_mask(&lines);
                 for (index, line) in lines.into_iter().enumerate() {
@@ -879,39 +885,6 @@ mod tests {
         // fence の中の例は見ない。
         let fenced = format!("{TODO}\n```text\n## 例\n  - 例\n- [ ] 例\n```\n");
         assert!(findings(&fenced, CHANGELOG).is_empty());
-    }
-
-    #[test]
-    fn crlf_todo_item_warning_excludes_the_final_line_ending() {
-        for (body_bytes, warning) in [
-            (TODO_ITEM_WARNING_BYTES, false),
-            (TODO_ITEM_WARNING_BYTES + 1, true),
-        ] {
-            let item = format!("- {}\r\n", "a".repeat(body_bytes - 2));
-            let found = inspect_todo(item.as_bytes());
-            assert_eq!(
-                found
-                    .iter()
-                    .any(|finding| finding.kind == FindingKind::Warning),
-                warning,
-                "{body_bytes} byte item: {found:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn crlf_todo_continuation_counts_its_line_ending_bytes() {
-        for (first_line_bytes, warning) in [(495, false), (496, true)] {
-            let item = format!("- {}\r\nb\r\n", "a".repeat(first_line_bytes));
-            let found = inspect_todo(item.as_bytes());
-            assert_eq!(
-                found
-                    .iter()
-                    .any(|finding| finding.kind == FindingKind::Warning),
-                warning,
-                "{first_line_bytes} byte first line: {found:?}"
-            );
-        }
     }
 
     /// 4 語を順に、項目付きで使えば通る。全部は要らない。`###` と fence の中は見ない。

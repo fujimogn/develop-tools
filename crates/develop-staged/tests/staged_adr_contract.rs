@@ -1,7 +1,7 @@
 //! `check-staged-adr` が ADR 番号の契約を index の `.config/develop-tools.json` から読むこと。
 //!
 //! 宣言が無ければ失敗する。共通台帳に載る repo での挙動は、開発環境の配置に依存するため
-//! 非公開側の `tools/develop-health/tests/staged-adr.rs` が確かめる。
+//! 非公開側の `tools/develop-health/tests/staged_adr.rs` が確かめる。
 
 use std::fs;
 use std::path::{Path, PathBuf};

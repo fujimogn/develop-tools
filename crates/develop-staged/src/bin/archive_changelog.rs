@@ -93,6 +93,11 @@ fn changelog_language(repo: &Path) -> Result<develop_tools_manifest::NotesLangua
     let value = serde_json::from_slice(&bytes).map_err(|error| format!("{path}: {error}"))?;
     let declared =
         develop_tools_manifest::declaration(&value).map_err(|error| format!("{path}: {error}"))?;
+    if declared.changelog_format == develop_tools_manifest::ChangelogFormat::KeepAChangelog {
+        return Err(
+            "keep-a-changelog version sections are not supported by archive-changelog".into(),
+        );
+    }
     Ok(declared.changelog_language())
 }
 

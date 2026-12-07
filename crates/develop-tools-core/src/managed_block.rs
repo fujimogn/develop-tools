@@ -97,7 +97,13 @@ struct ExistingBlock<'a> {
     range: Range<usize>,
     body_range: Range<usize>,
     body: &'a [u8],
-    hash_matches: bool,
+    declared_hash: &'a [u8],
+}
+
+impl ExistingBlock<'_> {
+    fn hash_matches(&self) -> bool {
+        hash(self.body).as_bytes() == self.declared_hash
+    }
 }
 
 fn lines(bytes: &[u8]) -> impl Iterator<Item = (usize, &[u8])> {
@@ -249,7 +255,7 @@ fn marker_lines<'a>(
         range,
         body_range: body_start..end,
         body,
-        hash_matches: hash(body).as_bytes() == declared,
+        declared_hash: declared,
     }))
 }
 
@@ -293,7 +299,7 @@ pub fn managed_range(
 /// 本文が marker の hash と一致する区画の範囲。marker の不正と手編集は `None`。
 pub fn intact_range(format: MarkerFormat, target: &[u8]) -> Option<Range<usize>> {
     let block = marker_lines(target, format).ok()??;
-    block.hash_matches.then_some(block.range)
+    block.hash_matches().then_some(block.range)
 }
 
 pub fn managed_body_range(
@@ -316,7 +322,7 @@ pub fn inspect(
     validate_source(format, source)?;
     match marker_lines(target, format)? {
         None => Ok(BlockState::Missing),
-        Some(block) if !block.hash_matches => Ok(BlockState::Edited),
+        Some(block) if !block.hash_matches() => Ok(BlockState::Edited),
         Some(block) if block.body == source => Ok(BlockState::Current),
         Some(_) => Ok(BlockState::Stale),
     }
@@ -371,7 +377,7 @@ pub fn plan(
     let existing = marker_lines(target, format)?;
     let state = match (&existing, &legacy) {
         (Some(_), Some(_)) => return Err("managed_block_legacy_ambiguous"),
-        (Some(block), None) if !block.hash_matches => return Err("managed_block_edited"),
+        (Some(block), None) if !block.hash_matches() => return Err("managed_block_edited"),
         (Some(block), None) if block.body == source && block.namespace == NEW_NAMESPACE => {
             BlockState::Current
         }
@@ -416,7 +422,7 @@ pub fn plan_overwrite(
 ) -> Result<BlockPlan, &'static str> {
     validate_source(format, source)?;
     let block = marker_lines(target, format)?
-        .filter(|block| !block.hash_matches)
+        .filter(|block| !block.hash_matches())
         .ok_or("managed_block_not_edited")?;
     Ok(BlockPlan {
         state: BlockState::Edited,
@@ -463,3 +469,6 @@ pub fn apply(
     }
     Ok(plan.updated_target.clone())
 }
+
+#[cfg(test)]
+mod tests;

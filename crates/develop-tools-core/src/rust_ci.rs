@@ -19,6 +19,11 @@ const TOOLCHAIN_CACHE: &str = "55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
 
 /// Render the Rust-specific steps after checkout and any Bun setup.
 pub fn push_steps(out: &mut String, rust: &RustCi, job: Option<&RustCiJob>) {
+    if rust.runner_disk_headroom {
+        out.push_str(
+            "      - name: Check Rust runner disk headroom\n        run: ./bin/ci-rust-disk-headroom\n",
+        );
+    }
     let shared_key = job.map_or_else(
         || "ci-develop".to_owned(),
         |job| format!("ci-develop-{}", job.name),

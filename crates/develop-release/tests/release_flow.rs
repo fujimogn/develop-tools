@@ -3069,6 +3069,229 @@ fn english_stamp_fixture(changelog: &str, source: &str) -> Fixture {
     fixture
 }
 
+const PUBLIC_PENDING: &str = "### Added
+
+- Ship the first feature.
+  Keep [the guide](https://example.com/guide).
+
+### Fixed
+
+- Preserve item order.
+";
+const PUBLIC_PREVIOUS: &str = "## [1.2.3] - 2026-10-19
+
+### Added
+
+- Previous release only.
+";
+
+fn public_changelog_fixture(notes: &str, changelog: &str) -> Fixture {
+    let fixture = section_fixture(notes, changelog);
+    let root = fixture.path();
+    let path = root.join(".config/develop-tools.json");
+    let mut manifest: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    manifest["release"]["changelogStamp"] = true.into();
+    manifest["release"]["changelogFormat"] = "keep-a-changelog".into();
+    std::fs::write(path, serde_json::to_string_pretty(&manifest).unwrap()).unwrap();
+    git(root, &["add", "."]);
+    git(root, &["commit", "-qm", "declare public changelog format"]);
+    fixture
+}
+
+#[test]
+fn public_changelog_release_stamps_and_fixed_notes_match_tag() {
+    let before = format!(
+        "# Changelog
+
+## [Unreleased]
+
+{PUBLIC_PENDING}
+{PUBLIC_PREVIOUS}"
+    );
+    for mode in ["changelog-additions", "changelog-section"] {
+        let fixture =
+            public_changelog_fixture(&format!(r#"{{"mode":"{mode}","language":"en"}}"#), &before);
+        let root = fixture.path();
+        let preview = fixed_notes(&fixture).extract().unwrap().render();
+        let (output, _) = release_with(root, &["patch", "--no-ai"]);
+        let body = assert_annotated_v124(root, &output);
+        let after = std::fs::read_to_string(root.join("CHANGELOG.md")).unwrap();
+        let prefix = "# Changelog
+
+## [Unreleased]
+
+## [1.2.4] - ";
+        let after_heading = after.strip_prefix(prefix).expect(&after);
+        let (date, after_heading) = after_heading.split_once('\n').unwrap();
+        assert!(
+            develop_tools_core::changelog_title::valid_date(date),
+            "{date}"
+        );
+        assert_eq!(
+            after_heading,
+            format!(
+                "
+{PUBLIC_PENDING}
+{PUBLIC_PREVIOUS}"
+            )
+        );
+        assert!(body.contains(PUBLIC_PENDING.trim_end()), "{body}");
+        assert!(!body.contains("Previous release only"), "{body}");
+        let fixed = fixed_notes(&fixture).extract().unwrap().render();
+        assert_eq!(fixed, preview);
+        let tagged = develop_release::release_notes::release_notes(root, "v1.2.4", None).unwrap();
+        assert_eq!(fixed, tagged);
+        assert_eq!(tagged.trim_end(), body.trim_end());
+    }
+}
+
+#[test]
+fn public_changelog_first_release_uses_pending_without_a_diff_base() {
+    let fixture = public_changelog_fixture(
+        r#"{"mode":"ai","fallback":"changelog-section","language":"en","audience":"public"}"#,
+        &format!(
+            "# Changelog
+
+## [Unreleased]
+
+{PUBLIC_PENDING}"
+        ),
+    );
+    let root = fixture.path();
+    git(root, &["tag", "-d", "v1.2.3"]);
+    let head = git(root, &["rev-parse", "HEAD"]);
+    let (rejected, _) = release_with(root, &["patch", "--no-ai", "--first-release-base", &head]);
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("first_release_base_invalid"));
+    assert_eq!(git(root, &["rev-parse", "HEAD"]), head);
+    assert_eq!(git(root, &["status", "--porcelain"]), "");
+    assert!(git(root, &["tag", "--list"]).is_empty());
+    let (output, _) = release_with(root, &["patch", "--no-ai"]);
+    let body = assert_annotated_v124(root, &output);
+    assert_eq!(body.trim_end(), PUBLIC_PENDING.trim_end());
+    let tagged = develop_release::release_notes::release_notes(root, "v1.2.4", None).unwrap();
+    assert_eq!(tagged.trim_end(), body.trim_end());
+}
+
+#[test]
+fn public_changelog_ai_falls_back_to_the_same_sections_as_no_ai() {
+    let before = format!("# Changelog\n\n## [Unreleased]\n\n{PUBLIC_PENDING}\n{PUBLIC_PREVIOUS}");
+    for fallback in ["changelog-additions", "changelog-section"] {
+        let fixture = public_changelog_fixture(
+            &format!(
+                r#"{{"mode":"ai","fallback":"{fallback}","language":"en","audience":"public"}}"#
+            ),
+            &before,
+        );
+        let fixed = fixed_notes(&fixture);
+        let env = NotesEnv::new(Some(&full_settings()));
+        let transport = CountingTransport::json(serde_json::json!({
+            "summary": "Ship the feature.",
+            "items": [{"text": "Preserve item order.", "sources": [3]}],
+        }));
+
+        let no_ai = fixed
+            .render(true, &env.settings(), &env.runtime(&transport))
+            .unwrap();
+        assert_eq!(no_ai.body.source, BodySource::NoAi);
+        assert_eq!(transport.calls.get(), 0);
+
+        let fallback = fixed
+            .render(false, &env.settings(), &env.runtime(&transport))
+            .unwrap();
+        assert_eq!(transport.calls.get(), 1);
+        assert_eq!(
+            fallback.body.source,
+            BodySource::Fallback("output_rejected:items.0.sources.out_of_range".to_owned())
+        );
+        assert_eq!(fallback.body.text, no_ai.body.text);
+        assert!(fallback.body.text.contains(PUBLIC_PENDING.trim_end()));
+        assert!(!fallback.body.text.contains("Previous release only"));
+    }
+}
+
+#[test]
+fn public_changelog_rejects_reference_definition_before_changes() {
+    let before = format!(
+        "# Changelog
+
+## [Unreleased]
+
+{PUBLIC_PENDING}
+[Unreleased]: https://example.com/compare/v1.2.3...HEAD
+"
+    );
+    let fixture =
+        public_changelog_fixture(r#"{"mode":"changelog-additions","language":"en"}"#, &before);
+    let root = fixture.path();
+    let develop = git(root, &["rev-parse", "develop"]);
+    let main = git(root, &["rev-parse", "main"]);
+    let manifest = std::fs::read(root.join("package.json")).unwrap();
+
+    let (output, _) = release_with(root, &["patch", "--no-ai"]);
+
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("reference definition"), "{stderr}");
+    assert_eq!(git(root, &["rev-parse", "develop"]), develop);
+    assert_eq!(git(root, &["rev-parse", "main"]), main);
+    assert_eq!(git(root, &["tag", "--list"]), "v1.2.3");
+    assert_eq!(git(root, &["status", "--porcelain"]), "");
+    assert_eq!(std::fs::read(root.join("package.json")).unwrap(), manifest);
+    assert_eq!(
+        std::fs::read(root.join("CHANGELOG.md")).unwrap(),
+        before.as_bytes()
+    );
+}
+
+#[test]
+fn japanese_monthly_changelog_and_release_notes_keep_exact_bytes() {
+    let fixture = section_fixture(r#"{"mode":"changelog-additions"}"#, UNRELEASED_CHANGELOG);
+    let root = fixture.path();
+    let path = root.join(".config/develop-tools.json");
+    let mut manifest: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    manifest["release"]["changelogStamp"] = true.into();
+    std::fs::write(path, serde_json::to_string_pretty(&manifest).unwrap()).unwrap();
+    git(root, &["add", "."]);
+    git(root, &["commit", "-qm", "declare Japanese stamps"]);
+    let (output, _) = release_with(root, &["patch", "--no-ai"]);
+    let tagged = assert_annotated_v124(root, &output);
+
+    let expected_item = "- **刻印を足した（2026-10-20/[v1.2.4](https://github.com/example/notes-repo/releases/tag/v1.2.4)）**: 本文。";
+    let expected_changelog = format!(
+        "# CHANGELOG
+
+## 2026-10
+
+{expected_item}
+- **前の版で出した（2026-10-19/v1.2.3）**: 本文。
+"
+    );
+    assert_eq!(
+        std::fs::read(root.join("CHANGELOG.md")).unwrap(),
+        expected_changelog.as_bytes()
+    );
+    let expected_notes = format!(
+        "変更範囲: [v1.2.3...v1.2.4](https://github.com/example/notes-repo/compare/v1.2.3...v1.2.4)
+
+{expected_item}
+"
+    );
+    let extract = extract_release(root, "HEAD", "v1.2.4", None)
+        .unwrap()
+        .render();
+    assert_eq!(extract.as_bytes(), expected_notes.as_bytes());
+    assert_eq!(
+        tagged,
+        format!(
+            "{expected_notes}
+"
+        )
+    );
+}
+
 fn assert_english_stamp_check(root: &Path) {
     use island_docs::records::{ChangelogStyle, FindingKind, inspect_changelog_with_style};
     let content = std::fs::read(root.join("CHANGELOG.md")).unwrap();

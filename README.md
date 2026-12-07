@@ -106,6 +106,22 @@ The command reports template drift, missing README entries, duplicate or missing
 
 All declared files must hold the same version. Set `release.changelogStamp` to `true` to stamp the root `CHANGELOG.md` in the version commit. With this declaration, use `- **Title（YYYY-MM-DD/⏳）**: Summary` for unreleased entries; `release` replaces `/⏳` with `/[vX.Y.Z](https://github.com/owner/repo/releases/tag/vX.Y.Z)`. Historical tags without a GitHub Release use `/vX.Y.Z` without a link. Repositories without this declaration keep `- **Title（YYYY-MM-DD）**: Summary`.
 
+### English changelogs for public repositories
+
+After pinning a CLI version that supports this format, set `release.changelogStamp` to `true` and `release.changelogFormat` to `"keep-a-changelog"`. If you declare `release.notes`, set `language` to `"en"`. Use the Rust version of `check-staged-docs` for this format.
+
+```markdown
+# Changelog
+
+## [Unreleased]
+
+### Added
+
+- Scaffold the workspace.
+```
+
+Write changes under Added, Changed, Deprecated, Removed, Fixed, or Security. Use inline Markdown links. Link reference definitions outside code fences are rejected. On release, the CLI moves the pending entries under a new `## [X.Y.Z] - YYYY-MM-DD` heading and leaves `[Unreleased]` empty. The date is taken in UTC at the start of the release. Both `changelog-additions` and `changelog-section` use the same version section, including when selected as an AI fallback. Use the regular release command for the first release; `--first-release-base` is reserved for monthly changelogs. The monthly formats continue to apply when `release.changelogFormat` is omitted.
+
 ## Release notes
 
 `release.changelogStamp: true` と `release.notes` の `changelog-additions`（または AI の fallback に同じ抽出）を宣言し、tag がまだない月次 CHANGELOG の最初の Release は `release <bump> --first-release-base <完全なOID> [--no-ai]` を使います。基点は完全な commit OID（HEAD の祖先）か tree OID で指定します。全現存項目を初回に含める場合は、対象 repo で `git hash-object -w -t tree --stdin </dev/null` が返す空 tree OID を明示します。実行前に基点から HEAD への CHANGELOG 全文 diff と、月次節の全 `/⏳` 項目が同じ順・同じ内容で一致することを確かめます。基点の欠落・短縮・不一致、空本文では版 file、commit、tag を作りません。本文は版刻印済みの項目を注釈付き tag に入れ、初回は推論しません。初回専用の指定なので、既存 tag がある repo では拒否します。通常の前 tag がある Release と版の節を使う初回 Release は従来どおりです。

@@ -1,9 +1,18 @@
-use std::{collections::BTreeSet, env, path::Path};
+use std::{collections::BTreeSet, env, io, path::Path};
 
-use ci_change_scope::{Scope, changed_paths, decide_push_scope, decide_shipper_scope};
+use ci_change_scope::{
+    Scope, changed_paths, decide_pre_push_scope, decide_push_scope, decide_shipper_scope,
+};
 
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
+    if let [flag] = args.as_slice()
+        && flag == "--pre-push"
+    {
+        let is_light = io::read_to_string(io::stdin())
+            .is_ok_and(|input| decide_pre_push_scope(Path::new("."), &input) == Scope::Light);
+        std::process::exit(i32::from(!is_light));
+    }
     if args
         .first()
         .is_some_and(|arg| arg == "--check-dependencies")
@@ -27,9 +36,9 @@ fn main() {
         print!(
             "{}",
             develop_tools_core::cli_help::Help::new(
-                "ci-change-scope [--help] | --check-dependencies <coverage.json>",
+                "ci-change-scope [--help] | --check-dependencies <coverage.json> | --pre-push",
                 "GitHub push または指定 range の全 commit の変更 path を調べ、記録文書だけなら軽い CI を選ぶ。",
-                "環境変数 GITHUB_EVENT_NAME、FORCED_PUSH、BEFORE_SHA、HEAD_SHA から判定し、light=true/false を stdout に出す。CI_CHANGE_SCOPE_CONTEXT=develop-meta-shipper は固定出荷範囲の push 専用。schedule / workflow_dispatch は明示 range を受け取り、不明なら false",
+                "環境変数 GITHUB_EVENT_NAME、FORCED_PUSH、BEFORE_SHA、HEAD_SHA から判定し、light=true/false を stdout に出す。CI_CHANGE_SCOPE_CONTEXT=develop-meta-shipper は固定出荷範囲の push 専用。schedule / workflow_dispatch は明示 range を受け取り、不明なら false。--pre-push は Git の push refs を stdin で読み、push するコミットの版固定宣言が示す統合先への記録文書だけなら exit 0、それ以外は exit 1",
                 "なし。Git 履歴を読み取るだけ",
             )
             .render()

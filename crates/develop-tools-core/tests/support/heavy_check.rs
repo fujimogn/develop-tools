@@ -3,12 +3,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-// cargo は package 自身の integration test に非 default の feature を付けない。
-// default にすると依存先の通常 build へ公開される。source は `src/test_support.rs` の 1 つ。
-#[path = "../../src/test_support.rs"]
-mod test_support;
-
 use develop_tools_core::heavy_check::state::{Account, AccountSource, StateError};
+use develop_tools_core::test_support;
 
 pub struct Source {
     pub account: PathBuf,

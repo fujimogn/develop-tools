@@ -237,7 +237,7 @@ impl Repo {
                     if !is_commit {
                         return Err("commit link は commit 型の object を指してください".to_owned());
                     }
-                    self.confirm_commit_link_ancestor(&oid, &basis)
+                    self.confirm_commit_link_ancestor(oid, &basis)
                 });
                 (prefix.to_owned(), evidence)
             })
@@ -291,22 +291,16 @@ impl Repo {
         Ok(kind == "commit")
     }
 
-    fn confirm_commit_link_ancestor(&self, oid: &str, basis: &str) -> Result<String, String> {
-        let commit = output_text(self.git().args([
-            "rev-parse",
-            "--verify",
-            "--end-of-options",
-            &format!("{oid}^{{commit}}"),
-        ]))
-        .map_err(|_| "commit link の commit を確認できません".to_owned())?;
+    fn confirm_commit_link_ancestor(&self, oid: String, basis: &str) -> Result<String, String> {
+        // The prefix resolved to this full OID and its object type is already checked.
         let out = self
             .git()
-            .args(["merge-base", "--is-ancestor", &commit, basis])
+            .args(["merge-base", "--is-ancestor", &oid, basis])
             .stderr(Stdio::piped())
             .output()
             .map_err(|_| "commit link の祖先検査を起動できません".to_owned())?;
         match out.status.code() {
-            Some(0) => Ok(commit),
+            Some(0) => Ok(oid),
             Some(1) => Err("commit link が検査対象 commit の祖先ではありません".to_owned()),
             _ => Err(format!(
                 "commit link の祖先を確認できません; {}",

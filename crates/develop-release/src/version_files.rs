@@ -1,6 +1,7 @@
 //! Repo が宣言した版 file の読み取りと、版の欄だけの書き換え。
 use crate::Version;
-use develop_tools_core::develop_tools_manifest;
+use develop_tools_core::develop_tools_manifest::{self, ChangelogFormat};
+use develop_tools_core::public_changelog::PublicChangelog;
 use develop_tools_core::release_tag::TagPrefix;
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
@@ -80,7 +81,14 @@ pub struct VersionFiles {
     subsets: HashMap<String, HashSet<String>>,
     tag_prefix: TagPrefix,
     changelog_stamp: bool,
+    changelog_format: ChangelogFormat,
     notes: Option<crate::release_notes::DeclaredNotes>,
+}
+
+/// 検証済みの刻印と、上書き前に照合する入力を保持する。
+pub struct PreparedPublicChangelog {
+    original: String,
+    stamped: String,
 }
 
 /// 1つの送信 commit の宣言。対象の判定と版の照合で同じ読取結果を使う。
@@ -151,6 +159,7 @@ impl<'a> TagSource<'a> {
                     subsets: HashMap::new(),
                     tag_prefix: TagPrefix::default(),
                     changelog_stamp: false,
+                    changelog_format: ChangelogFormat::Monthly,
                     notes: None,
                 })
             }
@@ -1106,6 +1115,7 @@ impl VersionFiles {
         })?;
         files.tag_prefix = declared.tag_prefix;
         files.changelog_stamp = declared.changelog_stamp;
+        files.changelog_format = declared.changelog_format;
         files.notes = declared
             .release_notes
             .as_ref()
@@ -1256,6 +1266,7 @@ impl VersionFiles {
             subsets,
             tag_prefix: TagPrefix::default(),
             changelog_stamp: false,
+            changelog_format: ChangelogFormat::Monthly,
             notes: None,
         })
     }
@@ -1272,6 +1283,50 @@ impl VersionFiles {
         self.tag_prefix.parse(tag)
     }
 
+    pub fn uses_public_changelog(&self) -> bool {
+        self.changelog_format == ChangelogFormat::KeepAChangelog
+    }
+
+    /// 英語の版節を版ファイルの更新前に準備する。月別の既存経路では時刻も CHANGELOG も読まない。
+    pub fn prepare_public_changelog(
+        &self,
+        root: &Path,
+        next: Version,
+    ) -> Result<Option<PreparedPublicChangelog>, String> {
+        if !self.uses_public_changelog() {
+            return Ok(None);
+        }
+        let text = read(root, CHANGELOG)?;
+        let changelog = PublicChangelog::parse(&text)?;
+        let output = std::process::Command::new("date")
+            .args(["-u", "+%Y-%m-%d"])
+            .output()
+            .map_err(|_| "public_changelog_date: Could not start date")?;
+        if !output.status.success() {
+            return Err(format!(
+                "public_changelog_date: Could not determine the UTC date; status={}; stderr={}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr).trim()
+            ));
+        }
+        let date = std::str::from_utf8(&output.stdout)
+            .map_err(|_| "public_changelog_date: Invalid date output")?;
+        let stamped = changelog.stamp(&next.to_string(), date.trim_end())?;
+        Ok(Some(PreparedPublicChangelog {
+            original: text,
+            stamped,
+        }))
+    }
+
+    pub fn write_prepared_release(
+        &self,
+        root: &Path,
+        next: Version,
+        public_changelog: Option<PreparedPublicChangelog>,
+    ) -> Result<Vec<String>, String> {
+        self.write_changes(root, &[], next, public_changelog)
+    }
+
     pub fn write(&self, root: &Path, next: Version) -> Result<Vec<String>, String> {
         self.write_with_dependent_locks(root, &[], next)
     }
@@ -1284,6 +1339,20 @@ impl VersionFiles {
         dependent_locks: &[PathBuf],
         next: Version,
     ) -> Result<Vec<String>, String> {
+        let public_changelog = self.prepare_public_changelog(root, next)?;
+        self.write_changes(root, dependent_locks, next, public_changelog)
+    }
+
+    fn write_changes(
+        &self,
+        root: &Path,
+        dependent_locks: &[PathBuf],
+        next: Version,
+        public_changelog: Option<PreparedPublicChangelog>,
+    ) -> Result<Vec<String>, String> {
+        if self.uses_public_changelog() != public_changelog.is_some() {
+            return Err("public_changelog_invalid: Missing prepared CHANGELOG".to_owned());
+        }
         let names = &self.cargo_names;
         let mut changes = Vec::<(PathBuf, String)>::new();
         for (relative, text, kind) in &self.files {
@@ -1299,7 +1368,15 @@ impl VersionFiles {
         }
         let mut written: Vec<String> = self.files.iter().map(|(path, _, _)| path.clone()).collect();
         // 宣言の無い repo では CHANGELOG を読まない。宣言があって file が無いのは宣言の誤りなので止める。
-        if self.changelog_stamp {
+        if let Some(prepared) = public_changelog {
+            if read(root, CHANGELOG)? != prepared.original {
+                return Err(
+                    "public_changelog_changed: CHANGELOG changed after preparation".to_owned(),
+                );
+            }
+            changes.push((root.join(CHANGELOG), prepared.stamped));
+            written.push(CHANGELOG.to_owned());
+        } else if self.changelog_stamp {
             let repo = crate::release_notes::remote_repo(root)?;
             let (stamped, count) = crate::stamp_changelog_with_prefix(
                 &read(root, CHANGELOG)?,

@@ -1,4 +1,3 @@
-#[path = "support/heavy_check.rs"]
 #[allow(dead_code)]
 mod support;
 

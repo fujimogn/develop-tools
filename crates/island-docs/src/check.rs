@@ -38,6 +38,7 @@ pub struct Input {
     pub repo: Option<String>,
     pub snapshot: Snapshot,
     pub changelog_stamp: bool,
+    pub changelog_format: develop_tools_manifest::ChangelogFormat,
     pub changelog_language: develop_tools_manifest::NotesLanguage,
     /// prefixごとの固定基準commitへの包含証拠（full OIDまたは安全な診断）。
     pub changelog_commits: BTreeMap<String, Result<String, String>>,
@@ -167,8 +168,10 @@ pub fn run(repo: &Repo, mut mode: Mode) -> Result<Outcome, String> {
         Mode::Range { head, .. } => repo.tree_entries(head)?,
         _ => repo.index_entries()?,
     };
-    crate::constants::initialize_scopes(scope_table(repo, &entries)?)?;
+    let scopes = scope_table(repo, &entries)?;
     let github = repo.github_name();
+    scopes.validate_docs_repo(github.as_deref())?;
+    crate::constants::initialize_scopes(scopes)?;
     let limit_paths: BTreeSet<&str> = byte_limits_for(github.as_deref())
         .map(|limit| limit.path)
         .collect();
@@ -219,6 +222,7 @@ pub fn run(repo: &Repo, mut mode: Mode) -> Result<Outcome, String> {
             input.profile = Profile::from_name(declared.docs_profile.as_deref())
                 .map_err(|error| format!("{}: {error}", entry.path))?;
             input.changelog_stamp = declared.changelog_stamp;
+            input.changelog_format = declared.changelog_format;
             input.changelog_language = declared.changelog_language();
         }
         if limit_paths.contains(entry.path.as_str()) {
@@ -266,10 +270,13 @@ pub fn run(repo: &Repo, mut mode: Mode) -> Result<Outcome, String> {
     Ok(evaluate(&input))
 }
 
-/// 容量上限と比べる byte 数。移行中は新旧いずれの管理区画も数えない。
+/// 容量上限と比べる byte 数。対応する BEGIN / END で囲まれた管理区画を除く。
 pub fn limited_bytes(path: &str, bytes: &[u8]) -> usize {
-    let block = (path == ISLAND_BLOCK_PATH)
-        .then(|| managed_block::intact_range(managed_block::AGENTS_MD, bytes))
+    if path != ISLAND_BLOCK_PATH {
+        return bytes.len();
+    }
+    let block = managed_block::managed_range(managed_block::AGENTS_MD, bytes)
+        .ok()
         .flatten();
     bytes.len() - block.map_or(0, |range| range.len())
 }
@@ -391,7 +398,7 @@ fn resident_annotation_findings(input: &Input) -> Vec<Finding> {
         // 記録への import があっても履歴の注記は検査しない。
         if path == crate::constants::TODO_PATH
             || path == crate::constants::CHANGELOG_PATH
-            || crate::constants::is_index_record_path(&path)
+            || crate::constants::is_nonresident_record_path(&path)
             || path.starts_with(&format!("{}/", crate::constants::ADR_DIR))
         {
             continue;
@@ -737,8 +744,7 @@ mod tests {
         assert!(sources(&evaluate(&limited)).is_empty());
     }
 
-    /// `--staged` は検査項目も変わった path（と関係する path）に絞る。索引から外れた文書は、文書か
-    /// 索引のどちらかが変わったときに報告する。
+    /// `--staged` は検査項目も変わった path（と関係する path）に絞る。
     #[test]
     fn staged_rule_findings_follow_the_changed_and_related_paths() {
         let files = [
@@ -756,7 +762,7 @@ mod tests {
                 })
                 .collect()
         };
-        assert_eq!(rules(&["docs/README.md"]), ["index:docs/a.md"]);
+        assert!(rules(&["docs/README.md"]).is_empty());
         assert_eq!(rules(&["TODO.md"]), ["todo:TODO.md"]);
         assert!(rules(&["src/main.rs"]).is_empty());
     }

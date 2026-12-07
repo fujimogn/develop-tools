@@ -22,9 +22,8 @@ pub mod cli_help;
 pub mod develop_tools_manifest;
 pub mod heavy_check;
 pub mod managed_block;
-#[cfg(test)]
-mod managed_block_tests;
 pub mod process;
+pub mod public_changelog;
 pub mod release_tag;
 pub mod resident_docs;
 pub mod rust_ci;

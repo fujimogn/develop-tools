@@ -19,3 +19,7 @@ tempfile = { workspace = true }
 
 [lints]
 workspace = true
+
+[[test]]
+name = "generated-workflow"
+path = "tests/generated_workflow.rs"

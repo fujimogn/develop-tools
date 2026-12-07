@@ -10,6 +10,8 @@ use serde::Deserialize;
 use std::path::{Path, PathBuf};
 
 pub mod ai_check;
+#[doc(hidden)]
+pub mod changelog_migrate;
 pub mod ci_runs;
 pub mod preflight;
 pub mod push;

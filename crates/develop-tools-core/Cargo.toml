@@ -18,10 +18,59 @@ serde_json = { workspace = true }
 toml = { workspace = true }
 
 [dev-dependencies]
-# integration test は同じ source を読む。lib の依存は test crate へ継がない。
+# 共有 helper の feature は integration test を含むテスト時だけ有効にする。
+develop-tools-core = { path = ".", features = ["test-support"] }
 libc = { workspace = true }
 serde_json = { workspace = true }
 tempfile = { workspace = true }
 
 [lints]
 workspace = true
+
+[[example]]
+name = "heavy-check-harness"
+path = "examples/heavy_check_harness.rs"
+
+[[bin]]
+name = "compare-tsrs"
+path = "src/bin/compare_tsrs/main.rs"
+
+[[bin]]
+name = "develop-tools"
+path = "src/bin/develop_tools.rs"
+
+[[bin]]
+name = "run-heavy-check"
+path = "src/bin/run_heavy_check.rs"
+
+[[test]]
+name = "bun-version"
+path = "tests/bun_version.rs"
+
+[[test]]
+name = "compare-tsrs"
+path = "tests/compare_tsrs.rs"
+
+[[test]]
+name = "heavy-check-cli"
+path = "tests/heavy_check_cli.rs"
+
+[[test]]
+name = "heavy-check-family"
+path = "tests/heavy_check_family.rs"
+
+[[test]]
+name = "heavy-check-inherited"
+path = "tests/heavy_check_inherited.rs"
+
+[[test]]
+name = "heavy-check-io"
+path = "tests/heavy_check_io.rs"
+
+[[test]]
+name = "heavy-check-queue"
+path = "tests/heavy_check_queue.rs"
+
+[[test]]
+name = "heavy-check-state"
+path = "tests/heavy_check_state.rs"

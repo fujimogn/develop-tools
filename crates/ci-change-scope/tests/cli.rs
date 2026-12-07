@@ -276,3 +276,107 @@ fn cli_fails_closed_for_a_non_utf8_path() {
     assert!(changed_paths(root, &before, &head).is_none());
     assert_cli(root, "push", "false", &before, &head, false);
 }
+
+#[test]
+fn pre_push_only_skips_a_single_existing_integration_branch_with_record_changes() {
+    use std::{io::Write, process::Stdio};
+
+    let repo = scope_repo();
+    let root = repo.path();
+    let before = commit(root, develop_tools_core::develop_tools_manifest::PATH, "{}");
+    let record = commit(root, "docs/reviews/record.md", "# Record\n");
+    let code = commit(root, "src/lib.rs", "// code\n");
+    let after_revert = {
+        git(root, &["revert", "--no-edit", &code]);
+        git(root, &["rev-parse", "HEAD"])
+    };
+    git(
+        root,
+        &["update-index", "--chmod=+x", "docs/reviews/record.md"],
+    );
+    git(root, &["commit", "-qm", "make the record executable"]);
+    let executable = git(root, &["rev-parse", "HEAD"]);
+    let check = |input: &str, expected| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_ci-change-scope"))
+            .current_dir(root)
+            .arg("--pre-push")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert_eq!(output.status.code(), Some(expected), "{input:?}");
+        assert!(output.stdout.is_empty());
+    };
+
+    let main = |tip: &str, old: &str| format!("refs/heads/main {tip} refs/heads/main {old}\n");
+    let record_push = main(&record, &before);
+    let tag_push = format!("refs/tags/v1 {record} refs/tags/v1 {}\n", "0".repeat(40));
+    check(&record_push, 0);
+    for heavy in [
+        main(&record, &"0".repeat(40)),
+        main(&"0".repeat(40), &before),
+        main(&record, &"f".repeat(40)),
+        main(&before, &record),
+        main(&after_revert, &before),
+        main(&executable, &after_revert),
+        record_push.replace("refs/heads/main", "refs/heads/other"),
+        tag_push.clone(),
+        format!("{record_push}{tag_push}"),
+        format!("{record_push}\n"),
+        format!("(delete) {record} refs/heads/main {before}\n"),
+        format!("refs/heads/main {record} refs/heads/main {before} extra\n"),
+        String::new(),
+    ] {
+        check(&heavy, 1);
+    }
+}
+
+#[test]
+fn pre_push_reads_the_integration_branch_from_the_pushed_commit() {
+    use std::{io::Write, process::Stdio};
+
+    let repo = scope_repo();
+    let root = repo.path();
+    let without_pin = commit(root, "README.md", "base\n");
+    let no_pin_docs = commit(root, "docs/reviews/record.md", "# Record\n");
+    let base = commit(
+        root,
+        develop_tools_core::develop_tools_manifest::PATH,
+        r#"{"integrationBranch":"develop"}"#,
+    );
+    let head = commit(root, "docs/reviews/record.md", "# New record\n");
+    // A caller's working copy can differ from the commit it pushes.
+    fs::write(
+        root.join(develop_tools_core::develop_tools_manifest::PATH),
+        r#"{"integrationBranch":"main"}"#,
+    )
+    .unwrap();
+
+    for (branch, old, new, expected) in [
+        ("develop", &base, &head, 0),
+        ("main", &base, &head, 1),
+        ("main", &without_pin, &no_pin_docs, 1),
+    ] {
+        let input = format!("refs/heads/topic {new} refs/heads/{branch} {old}\n");
+        let mut child = Command::new(env!("CARGO_BIN_EXE_ci-change-scope"))
+            .current_dir(root)
+            .arg("--pre-push")
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        assert_eq!(child.wait().unwrap().code(), Some(expected), "{input:?}");
+    }
+}

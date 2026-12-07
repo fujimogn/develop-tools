@@ -16,27 +16,27 @@ test = false
 
 [[bin]]
 name = "release-tarball"
-path = "src/bin/release-tarball.rs"
+path = "src/bin/release_tarball.rs"
 test = false
 
 [[bin]]
 name = "check-release-version"
-path = "src/bin/check-release-version.rs"
+path = "src/bin/check_release_version.rs"
 test = false
 
 [[bin]]
 name = "release-notes"
-path = "src/bin/release-notes.rs"
+path = "src/bin/release_notes.rs"
 test = false
 
 [[bin]]
 name = "changelog-migrate"
-path = "src/bin/changelog-migrate.rs"
+path = "src/bin/changelog_migrate.rs"
 test = false
 
 [[bin]]
 name = "evidence-figure"
-path = "src/bin/evidence-figure.rs"
+path = "src/bin/evidence_figure.rs"
 test = false
 
 [dependencies]
@@ -52,3 +52,43 @@ island-docs = { path = "../island-docs" }
 
 [lints]
 workspace = true
+
+[[test]]
+name = "changelog-migrate"
+path = "tests/changelog_migrate.rs"
+
+[[test]]
+name = "check-release-version"
+path = "tests/check_release_version.rs"
+
+[[test]]
+name = "evidence-figure"
+path = "tests/evidence_figure.rs"
+
+[[test]]
+name = "release-binaries-config"
+path = "tests/release_binaries_config.rs"
+
+[[test]]
+name = "release-flow"
+path = "tests/release_flow.rs"
+
+[[test]]
+name = "release-notes"
+path = "tests/release_notes.rs"
+
+[[test]]
+name = "release-preflight"
+path = "tests/release_preflight.rs"
+
+[[test]]
+name = "release-push"
+path = "tests/release_push.rs"
+
+[[test]]
+name = "release-sections"
+path = "tests/release_sections.rs"
+
+[[test]]
+name = "version-closure"
+path = "tests/version_closure.rs"

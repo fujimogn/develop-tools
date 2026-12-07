@@ -125,6 +125,48 @@ fn workflow_field(key: &str, value: &yaml_serde::Value) -> bool {
     }
 }
 
+fn manual_or_reusable_only(events: Option<&yaml_serde::Value>) -> bool {
+    let allowed = |event: &yaml_serde::Value| {
+        matches!(event.as_str(), Some("workflow_dispatch" | "workflow_call"))
+    };
+    match events {
+        Some(yaml_serde::Value::Mapping(events)) => {
+            !events.is_empty()
+                && events.iter().all(|(event, options)| {
+                    allowed(event) && (options.is_null() || options.is_mapping())
+                })
+        }
+        Some(yaml_serde::Value::Sequence(events)) => {
+            !events.is_empty() && events.iter().all(allowed)
+        }
+        Some(event) => allowed(event),
+        None => false,
+    }
+}
+
+fn static_reusable_workflow(reference: &str) -> bool {
+    let component = |text: &str| {
+        !text.is_empty()
+            && !matches!(text, "." | "..")
+            && text
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+    };
+    let workflow =
+        |file: &str| component(file) && (file.ends_with(".yml") || file.ends_with(".yaml"));
+    if let Some(file) = reference.strip_prefix("./.github/workflows/") {
+        return workflow(file);
+    }
+    let Some((repo, target)) = reference.split_once("/.github/workflows/") else {
+        return false;
+    };
+    repo.split_once('/')
+        .is_some_and(|(owner, name)| component(owner) && component(name))
+        && target
+            .split_once('@')
+            .is_some_and(|(file, git_ref)| workflow(file) && git_ref.split('/').all(component))
+}
+
 fn job_field(key: &str, value: &yaml_serde::Value) -> bool {
     match key {
         "name" | "if" => value.as_str().is_some(),
@@ -569,6 +611,19 @@ fn workflow_entries(
         for (name, job) in jobs {
             let name = name.as_str().ok_or("non-string job")?;
             let fields = job.as_mapping().ok_or("non-mapping job")?;
+            if let Some(target) = job.get("uses") {
+                // An in-repository push caller would also have a job-level uses
+                // and must independently pass the same event check.
+                if path.as_str() == ".github/workflows/ci-develop.yml"
+                    || !manual_or_reusable_only(value.get("on"))
+                    || fields.len() != 1
+                    || !target.as_str().is_some_and(static_reusable_workflow)
+                {
+                    return Err(format!("unproven reusable job: {path}:{name}"));
+                }
+                discovered.insert(format!("reusable-non-push:{path}:{name}"));
+                continue;
+            }
             if fields
                 .iter()
                 .any(|(key, value)| !key.as_str().is_some_and(|key| job_field(key, value)))

@@ -23,20 +23,36 @@ workspace = true
 
 [[bin]]
 name = "archive-changelog"
-path = "src/bin/archive-changelog.rs"
+path = "src/bin/archive_changelog.rs"
 test = false
 
 [[bin]]
 name = "check-staged-adr"
-path = "src/bin/check-staged-adr.rs"
+path = "src/bin/check_staged_adr.rs"
 test = false
 
 [[bin]]
 name = "check-staged-docs"
-path = "src/bin/check-staged-docs.rs"
+path = "src/bin/check_staged_docs.rs"
 test = false
 
 [[bin]]
 name = "inspect-adr"
-path = "src/bin/inspect-adr.rs"
+path = "src/bin/inspect_adr.rs"
 test = false
+
+[[test]]
+name = "archive-changelog"
+path = "tests/archive_changelog.rs"
+
+[[test]]
+name = "inspect-adr"
+path = "tests/inspect_adr.rs"
+
+[[test]]
+name = "staged-adr-contract"
+path = "tests/staged_adr_contract.rs"
+
+[[test]]
+name = "staged-docs"
+path = "tests/staged_docs.rs"

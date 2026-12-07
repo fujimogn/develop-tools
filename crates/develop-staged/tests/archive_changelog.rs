@@ -352,3 +352,23 @@ fn english_items_archive_by_date_and_preserve_unreadable_items() {
     assert!(result.contains(&unreadable));
     assert!(result.len() <= 288_000);
 }
+
+#[test]
+fn archive_rejects_public_changelog_without_writing() {
+    let changelog = "# Changelog\n\n## [Unreleased]\n\n## [1.2.3] - 2026-11-09\n\n### Added\n\n- Add a command.\n";
+    let repo = repo_with_changelog(changelog);
+    fs::create_dir(repo.path().join(".config")).unwrap();
+    fs::write(
+        repo.path().join(".config/develop-tools.json"),
+        r#"{"release":{"changelogStamp":true,"changelogFormat":"keep-a-changelog"}}"#,
+    )
+    .unwrap();
+    let output = run_archiver(repo.path(), &["--yes"]);
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("keep-a-changelog"), "{stderr}");
+    assert_eq!(
+        fs::read(repo.path().join("CHANGELOG.md")).unwrap(),
+        changelog.as_bytes()
+    );
+}

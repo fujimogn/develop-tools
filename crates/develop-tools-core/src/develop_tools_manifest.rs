@@ -142,6 +142,7 @@ pub struct RustCi {
     pub workspaces: Vec<String>,
     pub test_runner: String,
     pub cache_toolchain: bool,
+    pub runner_disk_headroom: bool,
     pub fetch_history: bool,
     /// 区画の Rust job の最後に `run:` へそのまま置く 1 行の command。
     pub extra_steps: Vec<String>,
@@ -256,6 +257,13 @@ pub enum NotesAudience {
     Public,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ChangelogFormat {
+    #[default]
+    Monthly,
+    KeepAChangelog,
+}
+
 /// repo が版固定 file（[`PATH`]）で宣言する値。版の固定（`version`・`sha256`）は
 /// [`known_shape`] が見るので、ここでは読まない。道具を配る側の repo の形でも読める。
 #[derive(Debug)]
@@ -271,6 +279,7 @@ pub struct Declaration {
     pub preflight_workflow: Option<String>,
     pub release: Option<Value>,
     pub changelog_stamp: bool,
+    pub changelog_format: ChangelogFormat,
     /// `release.notes` が無ければ `None`。
     pub release_notes: Option<ReleaseNotes>,
     /// 契約の欄が 1 つも無ければ `None`。
@@ -371,6 +380,7 @@ pub fn ci_declaration(value: &Value) -> Result<Option<CiDeclaration>, String> {
                     "extraSteps",
                     "testRunner",
                     "cacheToolchain",
+                    "runnerDiskHeadroom",
                     "fetchHistory",
                     "jobs",
                 ],
@@ -387,6 +397,13 @@ pub fn ci_declaration(value: &Value) -> Result<Option<CiDeclaration>, String> {
                 Some(Value::Bool(value)) => *value,
                 Some(_) => return Err("ci.rust.cacheToolchain は真偽値でなければなりません".into()),
             };
+            let runner_disk_headroom = match rust.get("runnerDiskHeadroom") {
+                None => false,
+                Some(Value::Bool(value)) => *value,
+                Some(_) => {
+                    return Err("ci.rust.runnerDiskHeadroom は真偽値でなければなりません".into());
+                }
+            };
             let fetch_history = match rust.get("fetchHistory") {
                 None => false,
                 Some(Value::Bool(value)) => *value,
@@ -401,6 +418,7 @@ pub fn ci_declaration(value: &Value) -> Result<Option<CiDeclaration>, String> {
                 workspaces: directories(rust, "ci.rust", "workspaces")?,
                 test_runner: test_runner.to_owned(),
                 cache_toolchain,
+                runner_disk_headroom,
                 fetch_history,
                 extra_steps,
                 jobs,
@@ -799,6 +817,26 @@ pub fn release_tag_prefix(value: &Value) -> Result<crate::release_tag::TagPrefix
     }
 }
 
+/// 固定 snapshot 用に書式と、その選択に必要な宣言だけを読む。
+pub fn release_changelog_format(value: &Value) -> Result<ChangelogFormat, String> {
+    let Some(release) = value.get("release") else {
+        return Ok(ChangelogFormat::Monthly);
+    };
+    match release.get("changelogFormat") {
+        None => Ok(ChangelogFormat::Monthly),
+        Some(value) if value.as_str() == Some("keep-a-changelog") => {
+            if release.get("changelogStamp").and_then(Value::as_bool) != Some(true) {
+                return Err("release.changelogFormat requires release.changelogStamp: true".into());
+            }
+            if release_notes(release)?.is_some_and(|notes| notes.language != NotesLanguage::En) {
+                return Err("release.changelogFormat requires release.notes.language: en".into());
+            }
+            Ok(ChangelogFormat::KeepAChangelog)
+        }
+        Some(_) => Err("release.changelogFormat must be \"keep-a-changelog\"".into()),
+    }
+}
+
 pub fn declaration(value: &Value) -> Result<Declaration, String> {
     let object = value.as_object().ok_or("JSON object が必要です")?;
     let integration_branch = optional_string(object, "integrationBranch")?;
@@ -820,6 +858,7 @@ pub fn declaration(value: &Value) -> Result<Declaration, String> {
         Some(_) => return Err("不正な release.changelogStamp".to_owned()),
     };
     let release_notes = release.as_ref().map(release_notes).transpose()?.flatten();
+    let changelog_format = release_changelog_format(value)?;
     let preflight_workflow = match &release {
         Some(release) => optional_string(release.as_object().expect("object"), "preflightWorkflow")
             .map_err(|_| "不正な release.preflightWorkflow".to_owned())?,
@@ -898,6 +937,7 @@ pub fn declaration(value: &Value) -> Result<Declaration, String> {
         release,
         release_notes,
         changelog_stamp,
+        changelog_format,
         adr_contract,
         ci,
     })
@@ -1139,6 +1179,30 @@ mod tests {
         for value in [json!("true"), json!(1), json!(null), json!([]), json!({})] {
             let error = declaration(&json!({"release":{"changelogStamp":value}})).unwrap_err();
             assert!(error.contains("changelogStamp"), "{error}");
+        }
+    }
+
+    #[test]
+    fn keep_a_changelog_requires_an_explicit_stamp_and_english_notes() {
+        let valid = json!({"release":{
+            "changelogFormat":"keep-a-changelog",
+            "changelogStamp":true,
+            "notes":{"mode":"changelog-section","language":"en"}
+        }});
+        assert_eq!(
+            declaration(&valid).unwrap().changelog_format,
+            ChangelogFormat::KeepAChangelog
+        );
+        for release in [
+            json!({"changelogFormat":"unknown","changelogStamp":true}),
+            json!({"changelogFormat":true,"changelogStamp":true}),
+            json!({"changelogFormat":"keep-a-changelog"}),
+            json!({"changelogFormat":"keep-a-changelog","changelogStamp":false}),
+            json!({"changelogFormat":"keep-a-changelog","changelogStamp":true,
+                   "notes":{"mode":"changelog-additions"}}),
+        ] {
+            let error = declaration(&json!({"release":release})).unwrap_err();
+            assert!(error.contains("changelogFormat"), "{error}");
         }
     }
 
@@ -1495,6 +1559,7 @@ mod tests {
                     workspaces: vec!["tools".into(), "packages/cli".into()],
                     test_runner: "cargo".into(),
                     cache_toolchain: false,
+                    runner_disk_headroom: false,
                     fetch_history: false,
                     extra_steps: vec!["cargo xtask record-root".into()],
                     jobs: None,

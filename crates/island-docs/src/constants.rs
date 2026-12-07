@@ -3,6 +3,7 @@
 //!
 //! repo は GitHub の `owner/name`（`remote.origin.url` から引く）で指す。
 
+use std::collections::BTreeSet;
 use std::sync::OnceLock;
 
 use serde::Deserialize;
@@ -81,11 +82,11 @@ pub const ISLAND_BLOCK_PATH: &str = "AGENTS.md";
 
 /// docs の root。配置・H1・索引・絵文字の検査はこの下の Markdown を見る。
 pub const DOCS_DIR: &str = "docs";
-/// 索引の file 名。docs の各文書は、同じ dir か上位 dir（`docs` まで）のこの file から link される。
+/// 文書の案内と scope 表で個別に指定する索引の file 名。
 pub const INDEX_FILE_NAME: &str = "README.md";
 
-/// 索引だけを免除する記録 directory。docs 配下の任意の深さで親 directory 名を照合する。
-pub fn is_index_record_path(path: &str) -> bool {
+/// 常駐注記の検査から外す記録 directory。docs 配下の任意の深さで親 directory 名を照合する。
+pub fn is_nonresident_record_path(path: &str) -> bool {
     let Some((root, relative)) = path.split_once('/') else {
         return false;
     };
@@ -127,6 +128,8 @@ struct ScopeConfig {
     host_path_link_allow_scopes: Vec<String>,
     index_record_dirs: Vec<RawIndexRecordDirs>,
     docs_layouts: Vec<RawDocsLayout>,
+    #[serde(default)]
+    docs_folders: Option<DocsFolders>,
     #[serde(default)]
     index_requirements: Vec<RawIndexRequirement>,
     #[serde(default)]
@@ -179,6 +182,235 @@ struct RawIndexRequirement {
     indexes: Vec<String>,
 }
 
+/// 共通分類と、適用済み repo だけが持つ配置の例外。
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DocsFolders {
+    pub(crate) recommended: Vec<RecommendedFolder>,
+    pub(crate) discouraged: Vec<DiscouragedFolder>,
+    repositories: Vec<DocsFolderRepository>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RecommendedFolder {
+    pub(crate) name: String,
+    pub(crate) category: String,
+    pub(crate) description: String,
+    #[serde(default)]
+    pub(crate) aliases: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DiscouragedFolder {
+    pub(crate) name: String,
+    pub(crate) description: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct DocsFolderRepository {
+    repo: String,
+    #[serde(default)]
+    extra_dirs: Vec<NamedDocsException>,
+    #[serde(default)]
+    root_files: Vec<NamedDocsException>,
+    #[serde(default)]
+    retained_paths: Vec<RetainedDocsPath>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NamedDocsException {
+    name: String,
+    reason: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RetainedDocsPath {
+    path: String,
+    reason: String,
+}
+
+impl DocsFolders {
+    fn validate(&self, legacy_layouts: &[DocsLayout]) -> Result<(), String> {
+        let mut recommended = BTreeSet::new();
+        let mut aliases = BTreeSet::new();
+        if self.recommended.is_empty() {
+            return Err("docsFolders.recommended が空です".into());
+        }
+        for row in &self.recommended {
+            if !kebab_case(&row.name)
+                || row.category.trim().is_empty()
+                || row.description.trim().is_empty()
+                || !recommended.insert(row.name.as_str())
+            {
+                return Err(format!(
+                    "docsFolders.recommended が不正または重複: {:?}",
+                    row.name
+                ));
+            }
+            for alias in &row.aliases {
+                if !alias.split('/').all(kebab_case) || !aliases.insert(alias.as_str()) {
+                    return Err(format!("docsFolders の旧名が不正または重複: {alias:?}"));
+                }
+            }
+        }
+
+        let alias_roots: BTreeSet<_> = aliases
+            .iter()
+            .map(|alias| alias.split('/').next().expect("検証済みの旧名"))
+            .collect();
+        if let Some(name) = recommended.intersection(&alias_roots).next() {
+            return Err(format!("docsFolders の推奨名と旧名が重複: {name:?}"));
+        }
+
+        let mut discouraged = BTreeSet::new();
+        for row in &self.discouraged {
+            if !kebab_case(&row.name)
+                || row.description.trim().is_empty()
+                || recommended.contains(row.name.as_str())
+                || !discouraged.insert(row.name.as_str())
+            {
+                return Err(format!(
+                    "docsFolders.discouraged が不正または重複: {:?}",
+                    row.name
+                ));
+            }
+        }
+
+        let mut repos = BTreeSet::new();
+        for layout in &self.repositories {
+            let repo_name = layout.repo.as_str();
+            if !valid_docs_repo_id(repo_name)
+                || !repos.insert(repo_name)
+                || legacy_layouts
+                    .iter()
+                    .any(|row| row.scope.matches(Some(repo_name)))
+            {
+                return Err(format!(
+                    "docsFolders.repositories が不正または配置行が重複: {repo_name:?}"
+                ));
+            }
+
+            validate_docs_exceptions(&layout.extra_dirs, "extraDirs", |name| {
+                kebab_case(name)
+                    && !recommended.contains(name)
+                    && !alias_roots.contains(name)
+                    && !discouraged.contains(name)
+            })?;
+            validate_docs_exceptions(&layout.root_files, "rootFiles", |name| {
+                docs_exception_path_is_valid(name) && !name.contains('/') && name != INDEX_FILE_NAME
+            })?;
+
+            let mut paths = BTreeSet::new();
+            for row in &layout.retained_paths {
+                let relative = row.path.strip_prefix("docs/");
+                if !docs_exception_path_is_valid(&row.path)
+                    || relative.is_none_or(|path| self.allows(layout, path))
+                    || row.reason.trim().is_empty()
+                    || !paths.insert(row.path.as_str())
+                {
+                    return Err(format!(
+                        "docsFolders.retainedPaths が不正または重複: {:?}",
+                        row.path
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn allows(&self, layout: &DocsFolderRepository, relative: &str) -> bool {
+        match relative.split_once('/') {
+            Some((dir, _)) => {
+                self.recommended.iter().any(|row| row.name == dir)
+                    || layout.extra_dirs.iter().any(|row| row.name == dir)
+            }
+            None => {
+                relative == INDEX_FILE_NAME
+                    || layout.root_files.iter().any(|row| row.name == relative)
+            }
+        }
+    }
+
+    pub(crate) fn layout_problem(
+        &self,
+        layout: &DocsFolderRepository,
+        path: &str,
+    ) -> Option<String> {
+        let relative = path.strip_prefix("docs/")?;
+        if self.allows(layout, relative) || layout.retained_paths.iter().any(|row| row.path == path)
+        {
+            return None;
+        }
+        let replacement = self
+            .recommended
+            .iter()
+            .flat_map(|row| {
+                row.aliases
+                    .iter()
+                    .map(move |alias| (alias, row.name.as_str()))
+            })
+            .filter(|(alias, _)| {
+                relative
+                    .strip_prefix(alias.as_str())
+                    .is_some_and(|tail| tail.starts_with('/'))
+            })
+            .max_by_key(|(alias, _)| alias.len());
+
+        if let Some((_, dir)) = replacement {
+            return Some(format!(
+                "旧名の配置です。docs/{dir}/ へ寄せ、参照元を更新してください"
+            ));
+        }
+        if let Some((dir, _)) = relative.split_once('/')
+            && let Some(row) = self.discouraged.iter().find(|row| row.name == dir)
+        {
+            return Some(format!("docs/ の推奨外の配置です。{}", row.description));
+        }
+        Some("docs/ の推奨外の配置です。推奨フォルダへ移すか、理由付きの repo 例外を宣言して docs/README.md に説明を置いてください".into())
+    }
+}
+
+fn validate_docs_exceptions(
+    rows: &[NamedDocsException],
+    field: &str,
+    allowed: impl Fn(&str) -> bool,
+) -> Result<(), String> {
+    let mut names = BTreeSet::new();
+    for row in rows {
+        if row.reason.trim().is_empty() || !allowed(&row.name) || !names.insert(row.name.as_str()) {
+            return Err(format!(
+                "docsFolders.{field} が不正または重複: {:?}",
+                row.name
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn valid_docs_repo_id(repo: &str) -> bool {
+    repo.split_once('/').is_some_and(|(owner, name)| {
+        !owner.is_empty()
+            && owner
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+            && !matches!(name, "" | "." | "..")
+            && name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
+    })
+}
+
+fn docs_exception_path_is_valid(path: &str) -> bool {
+    valid_path(path)
+        && !path.chars().any(char::is_control)
+        && !path.split('/').any(|part| part == ".")
+}
+
 /// repo の写し（[`SCOPE_COPY_PATH`]）から読んだ「repo × path」の表。
 pub struct ScopeTable {
     byte_limits: Vec<ByteLimit>,
@@ -186,6 +418,7 @@ pub struct ScopeTable {
     host_path_link_allow_scopes: Vec<RepoScope>,
     index_record_dirs: &'static [&'static str],
     docs_layouts: Vec<DocsLayout>,
+    docs_folders: Option<DocsFolders>,
     index_requirements: Vec<IndexRequirement>,
     retired_historical: Vec<SourceExclusion>,
     retired_extra_sources: Vec<SourceExclusion>,
@@ -219,6 +452,19 @@ impl ScopeTable {
         let text = std::str::from_utf8(bytes)
             .map_err(|error| format!("{} が不正です: {error}", path.display()))?;
         parse_scope_table(text).map_err(|error| format!("{} が不正です: {error}", path.display()))
+    }
+
+    pub(crate) fn docs_folders(&self) -> Option<&DocsFolders> {
+        self.docs_folders.as_ref()
+    }
+
+    pub(crate) fn validate_docs_repo(&self, repo: Option<&str>) -> Result<(), String> {
+        if self.docs_folders.is_some() && !repo.is_some_and(valid_docs_repo_id) {
+            return Err(
+                "docsFolders を適用する repo ID を remote.origin.url から得られません".into(),
+            );
+        }
+        Ok(())
     }
 
     pub fn byte_limits_for<'a>(
@@ -286,6 +532,16 @@ fn valid_path(path: &str) -> bool {
         && path.split('/').all(|part| !part.is_empty() && part != "..")
 }
 
+pub(crate) fn kebab_case(value: &str) -> bool {
+    !value.is_empty()
+        && value.split('-').all(|word| {
+            !word.is_empty()
+                && word
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+        })
+}
+
 fn valid_prefix(prefix: &str) -> bool {
     prefix.ends_with('/') && valid_path(prefix.trim_end_matches('/'))
 }
@@ -310,7 +566,9 @@ fn max_bytes(value: LimitValue) -> Result<usize, String> {
 
 fn parse_scope_table(text: &str) -> Result<ScopeTable, String> {
     let raw: ScopeConfig = serde_json::from_str(text).map_err(|err| err.to_string())?;
-    if raw.version != 1 || raw.byte_limits.is_empty() {
+    if !matches!((raw.version, &raw.docs_folders), (1, None) | (2, Some(_)))
+        || raw.byte_limits.is_empty()
+    {
         return Err("scope 表の version または byteLimits が不正です".to_owned());
     }
 
@@ -395,6 +653,9 @@ fn parse_scope_table(text: &str) -> Result<ScopeTable, String> {
             allowed_dirs: Box::leak(allowed_dirs.into_boxed_slice()),
         });
     }
+    if let Some(folders) = &raw.docs_folders {
+        folders.validate(&docs_layouts)?;
+    }
     let mut index_requirements = Vec::with_capacity(raw.index_requirements.len());
     for row in raw.index_requirements {
         let scope = parse_scope(row.scope)?;
@@ -430,6 +691,7 @@ fn parse_scope_table(text: &str) -> Result<ScopeTable, String> {
         host_path_link_allow_scopes,
         index_record_dirs: Box::leak(index_record_dirs.into_boxed_slice()),
         docs_layouts,
+        docs_folders: raw.docs_folders,
         index_requirements,
         retired_historical,
         retired_extra_sources,
@@ -627,6 +889,15 @@ pub fn matches_prefix(rules: &[SourceExclusion], repo: Option<&str>, path: &str)
         .any(|rule| rule.scope.matches(repo) && path.starts_with(rule.prefix))
 }
 
+pub(crate) fn docs_folders_for(
+    repo: Option<&str>,
+) -> Option<(&'static DocsFolders, &'static DocsFolderRepository)> {
+    let folders = scopes().docs_folders.as_ref()?;
+    let repo = repo?;
+    let layout = folders.repositories.iter().find(|row| row.repo == repo)?;
+    Some((folders, layout))
+}
+
 pub fn docs_layout_for(repo: Option<&str>) -> Option<&'static DocsLayout> {
     scopes()
         .docs_layouts
@@ -669,6 +940,7 @@ mod tests {
             host_path_link_allow_scopes: _,
             index_record_dirs: _,
             docs_layouts: _,
+            docs_folders: _,
             index_requirements: _,
             retired_historical: _,
             retired_extra_sources: _,

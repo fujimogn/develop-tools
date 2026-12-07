@@ -41,7 +41,7 @@ fn run() -> Result<(), String> {
     if arg == "--help" || arg == "-h" {
         let release = RELEASE_BRANCH;
         let description = format!(
-            "Advance declared version files on the integration branch, fast-forward {release}, then create a local tag. It does not push. Publish with release push. When .config/develop-tools.json (or the legacy .develop-tools.json during migration) declares platforms, the latest release check run on HEAD must have a successful job for every declared OS; run release check first. When it declares release.notes, the tag is annotated with the release body; mode ai makes one Anthropic API request for the body and falls back to the CHANGELOG extract when that is not usable. A changelog-section body (mode or fallback) needs exactly one non-empty dated section for the version (## X.Y.Z (YYYY-MM-DD) or ## [X.Y.Z] - YYYY-MM-DD) in CHANGELOG.md at HEAD. A tagless stamped monthly changelog-additions release instead requires --first-release-base with a full commit or tree OID; the full diff must match every pending monthly item. --no-ai skips the request."
+            "Advance declared version files on the integration branch, fast-forward {release}, then create a local tag. It does not push. Publish with release push. When .config/develop-tools.json (or the legacy .develop-tools.json during migration) declares platforms, the latest release check run on HEAD must have a successful job for every declared OS; run release check first. When it declares release.notes, the tag is annotated with the release body; mode ai makes one Anthropic API request for the body and falls back to the CHANGELOG extract when that is not usable. A changelog-section body (mode or fallback) needs exactly one non-empty dated section for the version (## X.Y.Z (YYYY-MM-DD) or ## [X.Y.Z] - YYYY-MM-DD) in CHANGELOG.md at HEAD. A tagless stamped monthly changelog-additions release instead requires --first-release-base with a full commit or tree OID; the full diff must match every pending monthly item. A keep-a-changelog release moves [Unreleased] into the new version section and rejects --first-release-base. --no-ai skips the request."
         );
         let writes = format!(
             "files declared by release.versionFiles, and root CHANGELOG.md when release.changelogStamp is true; creates a git commit, advances {release}, and creates a tag using release.tagPrefix (default v; annotated when release.notes is declared); no remote push. With release.notes mode ai and without --no-ai, sends the scrubbed CHANGELOG items to Anthropic once and records AI fallback reasons (timestamp_unix_seconds, tag, reason_code only) in release-notes-fallback.jsonl in the common Git directory, warning with fallback_reason_unrecorded if recording fails while continuing the release; appends one row per API request to the usage ledger named by usage_ledger in ~/.config/develop-tools/llm.json (without that field, nothing is sent). After creating a tag with validated AI notes, appends timestamp_unix_seconds, tag and tag_object_oid to release-notes-success.jsonl in the common Git directory. If recording fails, warns with release_notes_success_unrecorded and continues. A first release skips inference and uses the version section, or the fixed monthly diff when --first-release-base is supplied. Publish with release push."
@@ -113,6 +113,13 @@ fn run() -> Result<(), String> {
     if !git(&root, &["tag", "--list", &tag])?.is_empty() {
         return Err(format!("tag {tag} は既に存在します"));
     }
+    if versions.uses_public_changelog() && first_release_base.is_some() {
+        return Err(
+            "first_release_base_invalid: --first-release-base is only for monthly changelogs"
+                .to_owned(),
+        );
+    }
+    let public_changelog = versions.prepare_public_changelog(&root, next)?;
     // **本文の材料は書く前に決める。** 版 commit の後は CHANGELOG の diff を読むだけにし、
     // commit したのに tag を作れない状態を減らす。
     let notes = release_notes::declared_notes(&root)?
@@ -129,7 +136,7 @@ fn run() -> Result<(), String> {
         return Err("first_release_base_invalid: release.notes の宣言が必要です".to_owned());
     }
 
-    let written = versions.write(&root, next)?;
+    let written = versions.write_prepared_release(&root, next, public_changelog)?;
     println!("✓ {} を {tag} の版 commit 用に更新", written.join(" / "));
 
     let mut add = vec!["add"];

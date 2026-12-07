@@ -132,7 +132,8 @@ fn changelog_style(
         serde_json::from_slice(&bytes).map_err(|error| format!("{path}（index）: {error}"))?;
     let declared = develop_tools_manifest::declaration(&value)
         .map_err(|error| format!("{path}（index）: {error}"))?;
-    Ok(ChangelogStyle::from_language(
+    Ok(ChangelogStyle::from_format(
+        declared.changelog_format,
         declared.changelog_stamp,
         declared.changelog_language(),
     ))

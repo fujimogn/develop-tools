@@ -113,6 +113,7 @@ fn main() {
             &CliFilesystem {
                 controlled_load: (mode == "controlled-load").then(|| home.join("load1")),
                 denied_home: (mode == "denied").then_some(home),
+                unmapped_ancestors: mode == "unmapped-ancestors",
             },
             clock.as_ref(),
         ));
@@ -1088,10 +1089,19 @@ impl Clock for CliClock {
 }
 
 struct CliFilesystem {
+    unmapped_ancestors: bool,
     denied_home: Option<PathBuf>,
     controlled_load: Option<PathBuf>,
 }
 impl state::FilesystemHooks for CliFilesystem {
+    fn owner(&self, path: &Path, actual: u32) -> u32 {
+        if self.unmapped_ancestors && (path == Path::new("/") || path == Path::new("/home")) {
+            65534
+        } else {
+            actual
+        }
+    }
+
     fn load1(&self) -> io::Result<f64> {
         if let Some(path) = &self.controlled_load {
             let value = match std::fs::read_to_string(path) {

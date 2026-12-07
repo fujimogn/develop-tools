@@ -6,6 +6,219 @@ use std::process::{Command, Output};
 
 const BIN: &str = env!("CARGO_BIN_EXE_develop-docs-check");
 
+const DOCS_FOLDER_SCOPE: &str = "config/island-docs-scopes.json";
+
+fn docs_folder_scope() -> serde_json::Value {
+    let mut scopes: serde_json::Value =
+        serde_json::from_str(include_str!("../src/scope-fixture.json")).expect("scope fixture");
+    scopes["version"] = serde_json::json!(2);
+    scopes["docsFolders"] = serde_json::json!({
+        "recommended": [
+            {"name": "adr", "category": "決定", "description": "判断の記録"},
+            {"name": "reviews", "category": "記録", "description": "照合結果"},
+            {"name": "operations", "category": "正本", "description": "操作手順",
+             "aliases": ["guides", "superpowers/plans"]}
+        ],
+        "discouraged": [{"name": "archive", "description": "履歴に残す"}],
+        "repositories": [{"repo": "example/folders"}]
+    });
+    scopes
+}
+
+#[test]
+fn docs_folder_check_rejects_an_old_name_with_its_replacement() {
+    let dir = island_repo(Some("https://github.com/example/folders.git"));
+    let root = dir.path();
+    write(root, DOCS_FOLDER_SCOPE, &docs_folder_scope().to_string());
+    write(root, "docs/guides/new.md", "# How to\n");
+    write(root, "docs/reviews/briefing.md", "# Briefing\n");
+    write(
+        root,
+        "docs/README.md",
+        "# docs\n\n[ADR](adr/README.md) · [How to](guides/new.md) · [Briefing](reviews/briefing.md)\n",
+    );
+    git(root, &["add", "."]);
+
+    let out = run(root, &["--tracked"]);
+    let err = stderr(&out);
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    let findings: Vec<_> = err
+        .lines()
+        .filter(|line| line.contains("[docs-layout]"))
+        .collect();
+    assert_eq!(findings.len(), 1, "{err}");
+    assert!(findings[0].contains("docs/guides/new.md"), "{err}");
+    assert!(findings[0].contains("docs/operations/"), "{err}");
+    assert!(root.join("docs/guides/new.md").is_file());
+    assert!(!root.join("docs/operations/new.md").exists());
+}
+
+#[test]
+fn docs_folder_exceptions_match_only_the_declared_repo_and_paths() {
+    let dir = island_repo(Some("https://github.com/example/folders.git"));
+    let root = dir.path();
+    let mut scope = docs_folder_scope();
+    scope["docsFolders"]["repositories"][0] = serde_json::json!({
+        "repo": "example/folders",
+        "rootFiles": [{"name": "overview.md", "reason": "主要な入口"}],
+        "extraDirs": [{"name": "snapshots", "reason": "検証用の資料"}],
+        "retainedPaths": [{"path": "docs/guides/signed.md", "reason": "署名済み原本"}]
+    });
+    write(root, DOCS_FOLDER_SCOPE, &scope.to_string());
+    write(root, "docs/overview.md", "# Overview\n");
+    write(root, "docs/snapshots/first.md", "# Snapshot\n");
+    write(root, "docs/guides/signed.md", "# Signed\n");
+    write(root, "docs/guides/new.md", "# New\n");
+    write(
+        root,
+        "docs/README.md",
+        "# Docs\n\n[ADR](adr/README.md) · [overview](overview.md) · [snapshot](snapshots/first.md) · [signed](guides/signed.md) · [new](guides/new.md)\n",
+    );
+    git(root, &["add", "."]);
+    let out = run(root, &["--tracked"]);
+    let err = stderr(&out);
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    let findings: Vec<_> = err
+        .lines()
+        .filter(|line| line.contains("[docs-layout]"))
+        .collect();
+    assert_eq!(findings.len(), 1, "{err}");
+    assert!(findings[0].contains("docs/guides/new.md"), "{err}");
+
+    scope["docsLayouts"] = serde_json::json!([{
+        "scope": "example/other", "allowedDirs": ["adr", "guides", "snapshots"]
+    }]);
+    write(root, DOCS_FOLDER_SCOPE, &scope.to_string());
+    git(root, &["add", DOCS_FOLDER_SCOPE]);
+    git(
+        root,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "https://github.com/example/other.git",
+        ],
+    );
+    let other = run(root, &["--tracked"]);
+    let err = stderr(&other);
+    assert_eq!(other.status.code(), Some(1), "{err}");
+    let findings: Vec<_> = err
+        .lines()
+        .filter(|line| line.contains("[docs-layout]"))
+        .collect();
+    assert_eq!(findings.len(), 1, "{err}");
+    assert!(findings[0].contains("docs/overview.md"), "{err}");
+}
+
+#[test]
+fn docs_folder_scope_only_changes_use_the_selected_snapshot() {
+    let dir = island_repo(Some("https://github.com/example/folders.git"));
+    let root = dir.path();
+    let scope_path = ".config/island-docs-scopes.json";
+    let allowed = docs_folder_scope();
+    write(root, scope_path, &allowed.to_string());
+    fs::remove_file(root.join(DOCS_FOLDER_SCOPE)).expect("use the current scope path");
+    write(root, "docs/reviews/briefing.md", "# Briefing\n");
+    write(
+        root,
+        "docs/README.md",
+        "# Docs\n\n[ADR](adr/README.md) · [briefing](reviews/briefing.md)\n",
+    );
+    git(root, &["add", "."]);
+    let out = run(root, &["--tracked"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    git(root, &["commit", "-qm", "initial docs scope"]);
+    let base = head(root);
+
+    let mut rejected = allowed.clone();
+    rejected["docsFolders"]["recommended"]
+        .as_array_mut()
+        .expect("recommended folders")
+        .retain(|row| row["name"] != "reviews");
+    write(root, scope_path, &rejected.to_string());
+    git(root, &["add", scope_path]);
+    write(root, scope_path, &allowed.to_string());
+    let staged = run(root, &["--staged"]);
+    let err = stderr(&staged);
+    assert_eq!(staged.status.code(), Some(1), "{err}");
+    assert!(
+        err.contains("docs/reviews/briefing.md: [docs-layout]"),
+        "{err}"
+    );
+    git(root, &["commit", "-qm", "remove reviews from the scope"]);
+    let rejected_head = head(root);
+
+    git(root, &["add", scope_path]);
+    let range = run(root, &["--range", &base, &rejected_head]);
+    let err = stderr(&range);
+    assert_eq!(range.status.code(), Some(1), "{err}");
+    assert!(
+        err.contains("docs/reviews/briefing.md: [docs-layout]"),
+        "{err}"
+    );
+    let tracked = run(root, &["--tracked"]);
+    assert_eq!(tracked.status.code(), Some(0), "{}", stderr(&tracked));
+}
+
+#[test]
+fn docs_folder_scope_rejects_ambiguous_or_invalid_inputs() {
+    let dir = island_repo(Some("https://github.com/example/folders.git"));
+    let root = dir.path();
+    let valid = docs_folder_scope();
+    for (field, value, expected) in [
+        (
+            "repositories",
+            serde_json::json!([{"repo": "all"}]),
+            "repositories",
+        ),
+        (
+            "repositories",
+            serde_json::json!([{"repo": "example/folders", "retainedPaths": [
+                {"path": "docs/guides/signed.md", "reason": " "}
+            ]}]),
+            "retainedPaths",
+        ),
+        (
+            "repositories",
+            serde_json::json!([{"repo": "example/folders", "extraDirs": [
+                {"name": "guides", "reason": "旧名の誤った許可"}
+            ]}]),
+            "extraDirs",
+        ),
+        (
+            "recommended",
+            serde_json::json!([{"name": "bad/name", "category": "正本",
+            "description": "成分が複数"}]),
+            "recommended",
+        ),
+        ("unknown", serde_json::json!(true), "unknown field"),
+    ] {
+        let mut scope = valid.clone();
+        scope["docsFolders"][field] = value;
+        write(root, DOCS_FOLDER_SCOPE, &scope.to_string());
+        git(root, &["add", DOCS_FOLDER_SCOPE]);
+        let out = run(root, &["--tracked"]);
+        let err = stderr(&out);
+        assert_eq!(out.status.code(), Some(2), "{err}");
+        assert!(err.contains(expected), "{err}");
+    }
+
+    let mut overlap = valid.clone();
+    overlap["docsLayouts"] = serde_json::json!([{"scope": "all", "allowedDirs": ["adr"]}]);
+    write(root, DOCS_FOLDER_SCOPE, &overlap.to_string());
+    git(root, &["add", DOCS_FOLDER_SCOPE]);
+    let out = run(root, &["--tracked"]);
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+    assert!(stderr(&out).contains("配置行が重複"));
+
+    write(root, DOCS_FOLDER_SCOPE, &valid.to_string());
+    git(root, &["add", DOCS_FOLDER_SCOPE]);
+    git(root, &["remote", "remove", "origin"]);
+    let out = run(root, &["--tracked"]);
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+    assert!(stderr(&out).contains("repo ID"));
+}
+
 #[test]
 fn resident_annotations_fail_the_staged_check() {
     assert_resident_annotation_failure("--staged");
@@ -1159,31 +1372,22 @@ fn tracked_accepts_a_large_docs_readme_with_valid_links() {
 }
 
 #[test]
-fn tracked_exempts_record_directories_only_from_the_docs_index() {
+fn tracked_accepts_an_unindexed_guide_but_checks_links() {
     let dir = island_repo(None);
-    let records = [
-        "docs/reviews/x.md",
-        "docs/review/x.md",
-        "docs/foo/plans/y.md",
-        "docs/research/x.md",
-        "docs/experiments/x.md",
-        "docs/archive/x.md",
-    ];
-    for path in records {
-        write(dir.path(), path, "# Record\n");
-    }
-    write(dir.path(), "docs/reviews/x.md", "Record\n");
     write(dir.path(), "docs/guides/z.md", "# Guide\n");
     git(dir.path(), &["add", "."]);
+    let out = run(dir.path(), &["--tracked"]);
+    assert!(out.status.success(), "{}", stderr(&out));
 
+    write(
+        dir.path(),
+        "docs/guides/z.md",
+        "# Guide\n\n[Missing](missing.md)\n",
+    );
+    git(dir.path(), &["add", "."]);
     let out = run(dir.path(), &["--tracked"]);
     assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
-    let err = stderr(&out);
-    for path in records {
-        assert!(!err.contains(&format!("{path}: [index]")), "{err}");
-    }
-    assert!(err.contains("docs/reviews/x.md: [h1]"), "{err}");
-    assert!(err.contains("docs/guides/z.md: [index]"), "{err}");
+    assert!(stderr(&out).contains("missing.md"), "{}", stderr(&out));
 }
 
 #[test]
@@ -1703,20 +1907,12 @@ fn the_distributed_block_is_not_counted_toward_the_agents_limit() {
         stderr(&out)
     );
 
-    // marker で囲んでも本文が hash と合わなければ除外しない。
+    // 同じ区画の本文を変更しても、BEGIN / END で除外する。
     let edited = at_limit.replace("keep", "KEEP");
     write(dir.path(), "AGENTS.md", &edited);
     git(dir.path(), &["add", "."]);
     let out = run(dir.path(), &["--tracked"]);
-    assert_eq!(out.status.code(), Some(1));
-    assert!(
-        stderr(&out).contains(&format!(
-            "AGENTS.md: 容量上限を超えています {}B > 12000B",
-            edited.len()
-        )),
-        "{}",
-        stderr(&out)
-    );
+    assert!(out.status.success(), "{}", stderr(&out));
 }
 
 /// 今の目印でない区画は、配った区画として除かず、ふつうの本文として容量に数える
@@ -2318,28 +2514,71 @@ fn write_git_object(dir: &Path, text: &str) -> String {
 }
 
 #[test]
-fn commit_links_reject_ambiguous_missing_blob_and_tag_objects() {
+fn commit_link_diagnostics_follow_changelog_order_and_keep_cli_exit_codes() {
     let dir = linked_repo();
     let d = dir.path();
-    // SHA-1 blobの既知の7桁衝突。全履歴や大量objectを作らない。
+    let basis = head(d);
+    stage_commit_link(d, &commit_link(&basis));
+    let accepted = run(d, &["--tracked"]);
+    assert_eq!(accepted.status.code(), Some(0), "{}", stderr(&accepted));
+
+    git(d, &["checkout", "-qb", "other"]);
+    git(d, &["commit", "--allow-empty", "-qm", "other history"]);
+    let non_ancestor = head(d);
+    git(d, &["checkout", "-q", "main"]);
+    git(d, &["tag", "-a", "annotated", "-m", "tag"]);
+    let tag = develop_core::git(d)
+        .args(["rev-parse", "refs/tags/annotated"])
+        .output()
+        .unwrap();
+    assert!(tag.status.success(), "{}", stderr(&tag));
+    let tag = String::from_utf8(tag.stdout).unwrap();
+    // These two SHA-1 blobs share a seven-character prefix.
     let a = write_git_object(d, "changelog-prefix-16584");
     let b = write_git_object(d, "changelog-prefix-26430");
     assert_ne!(a, b);
     assert_eq!(&a[..7], &b[..7]);
-    stage_commit_link(d, &commit_link(&a[..7]));
-    assert_link_failure(d, &["--tracked"], "一意");
-    stage_commit_link(d, &commit_link(&a));
-    assert_link_failure(d, &["--tracked"], "commit 型");
-    git(d, &["tag", "-a", "annotated", "-m", "tag"]);
-    let out = develop_core::git(d)
-        .args(["rev-parse", "refs/tags/annotated"])
-        .output()
-        .unwrap();
-    let tag = String::from_utf8(out.stdout).unwrap();
-    stage_commit_link(d, &commit_link(tag.trim()));
-    assert_link_failure(d, &["--tracked"], "commit 型");
-    stage_commit_link(d, &commit_link("0000000"));
-    assert_link_failure(d, &["--tracked"], "一意");
+
+    let mut changelog =
+        String::from("# Changelog\n\n> 古い分は git 履歴に任せる。\n\n## 2026-09\n\n");
+    for oid in [&non_ancestor, &a[..7], tag.trim(), "0000000", &a, &basis] {
+        changelog.push_str(&format!(
+            "- **成果（2026-09-30）**: 要約。 {}\n",
+            commit_link(oid)
+        ));
+    }
+    write(d, "CHANGELOG.md", &changelog);
+    git(d, &["add", "CHANGELOG.md"]);
+
+    let assert_findings = |reasons: &[&str]| {
+        let output = run(d, &["--tracked"]);
+        assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+        assert!(output.stdout.is_empty());
+        let mut expected = String::new();
+        for (index, reason) in reasons.iter().enumerate() {
+            expected.push_str(&format!(
+                "develop-docs-check: CHANGELOG.md:{}: [changelog] {reason}\n",
+                index + 7
+            ));
+        }
+        expected.push_str(&format!(
+            "develop-docs-check: {} 件の問題があります\n",
+            reasons.len()
+        ));
+        assert_eq!(stderr(&output), expected);
+    };
+    assert_findings(&[
+        "commit link が検査対象 commit の祖先ではありません",
+        "commit link の object を一意に解決できません（曖昧なprefix）",
+        "commit link は commit 型の object を指してください",
+        "commit link の object を一意に解決できません（未取得または不明）",
+        "commit link は commit 型の object を指してください",
+    ]);
+
+    write(d, ".git/shallow", &format!("{basis}\n"));
+    assert_findings(
+        &["commit link は shallow repository では検査できません（full historyが必要です）"; 6],
+    );
 }
 
 #[test]
@@ -2500,7 +2739,7 @@ fn docs_profile_selects_public_independent_and_defaults_to_all_rules() {
 }
 
 #[test]
-fn public_docs_profile_keeps_links_index_capacity_and_resident_errors() {
+fn public_docs_profile_keeps_links_capacity_and_resident_errors() {
     let dir = repo(None);
     write(
         dir.path(),
@@ -2522,10 +2761,16 @@ fn public_docs_profile_keeps_links_index_capacity_and_resident_errors() {
     let out = run(dir.path(), &["--tracked"]);
     let err = stderr(&out);
     assert_eq!(out.status.code(), Some(1), "{err}");
-    for expected in ["missing.md", "[index]", "容量上限", "[resident-annotation]"] {
+    for expected in ["missing.md", "容量上限", "[resident-annotation]"] {
         assert!(err.contains(expected), "{expected}: {err}");
     }
-    for excluded in ["[required-file]", "[h1]", "[changelog]", "[todo-layout]"] {
+    for excluded in [
+        "[required-file]",
+        "[h1]",
+        "[changelog]",
+        "[todo-layout]",
+        "[index]",
+    ] {
         assert!(!err.contains(excluded), "{excluded}: {err}");
     }
 }
@@ -2579,4 +2824,30 @@ fn docs_profile_selection_follows_the_range_head_and_staged_index() {
     };
     let out = run(dir.path(), &["--range", &oid("HEAD"), &oid("HEAD~1")]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+}
+
+#[test]
+fn tracked_accepts_public_changelog_and_refuses_reference_definitions() {
+    let repo = island_repo(Some("https://github.com/example/island.git"));
+    let valid = "# Changelog\n\n## [Unreleased]\n\n## [1.2.3] - 2026-11-09\n\n### Fixed\n\n- Fix [setup](https://example.com/setup).\n";
+    write(
+        repo.path(),
+        ".config/develop-tools.json",
+        r#"{"release":{"changelogStamp":true,"changelogFormat":"keep-a-changelog","notes":{"mode":"changelog-additions","language":"en"}}}"#,
+    );
+    write(repo.path(), "CHANGELOG.md", valid);
+    git(repo.path(), &["add", "."]);
+    let output = run(repo.path(), &["--tracked"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+
+    write(
+        repo.path(),
+        "CHANGELOG.md",
+        &format!("{valid}\n[1.2.3]: https://example.com/releases/tag/v1.2.3\n"),
+    );
+    git(repo.path(), &["add", "CHANGELOG.md"]);
+    let output = run(repo.path(), &["--tracked"]);
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    let message = stderr(&output);
+    assert!(message.contains("reference definition"), "{message}");
 }

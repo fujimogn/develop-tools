@@ -1,5 +1,7 @@
 use std::path::Path;
 
+use develop_tools_core::{RELEASE_BRANCH, develop_tools_manifest};
+
 mod process {
     use std::{
         io,
@@ -103,31 +105,121 @@ pub fn decide_shipper_scope(
 
 fn git(root: &Path, args: &[&str]) -> Option<Vec<u8>> {
     let mut command = develop_tools_core::git(root);
-    command.args(args);
+    command.arg("--no-replace-objects").args(args);
     let output = process::output_retrying_text_file_busy(&mut command).ok()?;
     output.status.success().then_some(output.stdout)
 }
 
-pub fn changed_paths(root: &Path, before: &str, head: &str) -> Option<Vec<String>> {
+/// Skip only a single complete update of the configured integration ref.
+pub fn decide_pre_push_scope(root: &Path, input: &str) -> Scope {
+    let mut lines = input.lines();
+    let Some(line) = lines.next() else {
+        return Scope::Heavy;
+    };
+    let mut fields = line.split_ascii_whitespace();
+    let (Some(local_ref), Some(head), Some(remote_ref), Some(before), None) = (
+        fields.next(),
+        fields.next(),
+        fields.next(),
+        fields.next(),
+        fields.next(),
+    ) else {
+        return Scope::Heavy;
+    };
+    if lines.next().is_some()
+        || !local_ref.starts_with("refs/heads/")
+        || !remote_ref.starts_with("refs/heads/")
+        || !valid_range(before, head)
+        || git(root, &["rev-parse", "--is-shallow-repository"]).as_deref() != Some(b"false\n")
+        || integration_ref(root, head).as_deref() != Some(remote_ref)
+    {
+        return Scope::Heavy;
+    }
+
+    // Raw records also expose changes of mode, including symlinks and gitlinks.
+    let Some(output) = change_log(root, before, head, "--raw") else {
+        return Scope::Heavy;
+    };
+    let Some(records) = output.strip_suffix(b"\0") else {
+        return Scope::Heavy;
+    };
+    let mut fields = records.split(|byte| *byte == 0);
+    while let Some(header) = fields.next() {
+        let Some(path) = fields
+            .next()
+            .and_then(|bytes| std::str::from_utf8(bytes).ok())
+        else {
+            return Scope::Heavy;
+        };
+        let mut modes = header.split(|byte| *byte == b' ');
+        if !is_light_path(path)
+            || !matches!(modes.next(), Some(b":100644" | b":000000"))
+            || !matches!(modes.next(), Some(b"100644" | b"000000"))
+        {
+            return Scope::Heavy;
+        }
+    }
+    Scope::Light
+}
+
+fn integration_ref(root: &Path, head: &str) -> Option<String> {
+    let entries = git(
+        root,
+        &[
+            "ls-tree",
+            "-z",
+            "--full-tree",
+            head,
+            "--",
+            develop_tools_manifest::PATH,
+            develop_tools_manifest::LEGACY_PATH,
+        ],
+    )?;
+    let [entry, empty] = entries.split(|byte| *byte == 0).collect::<Vec<_>>()[..] else {
+        return None;
+    };
+    let pin = develop_tools_manifest::PATH;
+    if !empty.is_empty()
+        || !entry.starts_with(b"100644 blob ")
+        || entry.split(|byte| *byte == b'\t').nth(1) != Some(pin.as_bytes())
+    {
+        return None;
+    }
+    let bytes = git(root, &["cat-file", "blob", &format!("{head}:{pin}")])?;
+    let value = serde_json::from_slice(&bytes).ok()?;
+    let declaration = develop_tools_manifest::declaration(&value).ok()?;
+    let branch = declaration
+        .integration_branch
+        .as_deref()
+        .unwrap_or(RELEASE_BRANCH);
+    Some(format!("refs/heads/{branch}"))
+}
+
+fn change_log(root: &Path, before: &str, head: &str, format: &str) -> Option<Vec<u8>> {
     if !valid_sha(before) || !valid_sha(head) {
         return None;
     }
     git(root, &["merge-base", "--is-ancestor", before, head])?;
     let range = format!("{before}..{head}");
-    // -m は merge commit の差分も含め、--no-renames は旧・新 path を両方数える。
-    let output = git(
+    // 各 merge 親との差分を含め、rename は旧・新 path を両方数える。
+    git(
         root,
         &[
             "log",
-            "-m",
+            "--diff-merges=separate",
             "--format=",
-            "--name-only",
+            format,
             "-z",
             "--no-renames",
+            "--ignore-submodules=none",
             &range,
             "--",
         ],
-    )?;
+    )
+}
+
+pub fn changed_paths(root: &Path, before: &str, head: &str) -> Option<Vec<String>> {
+    let output = change_log(root, before, head, "--name-only")?;
     output
         .split(|byte| *byte == 0)
         .filter(|path| !path.is_empty())

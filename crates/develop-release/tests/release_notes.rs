@@ -1878,6 +1878,50 @@ fn snapshot(root: &Path) -> (String, String, Vec<u8>, Vec<u8>, Vec<u8>) {
 }
 
 #[test]
+fn public_changelog_cli_renders_fixed_target_and_tag_from_the_same_snapshot() {
+    let (dir, _) = fixed_fixture();
+    let root = dir.path();
+    std::fs::write(
+        root.join(".config/develop-tools.json"),
+        r#"{"release":{"changelogFormat":"keep-a-changelog","changelogStamp":true,"notes":{"mode":"changelog-section","language":"en"}}}"#,
+    )
+    .unwrap();
+    git(root, &["add", ".config/develop-tools.json"]);
+    commit(
+        root,
+        "# Changelog\n\n## [Unreleased]\n\n### Added\n\n- Next version only.\n\n## [0.3.0] - 2026-12-10\n\n### Fixed\n\n- Keep the final change.\n  Continue the same item.\n",
+        "public version",
+    );
+    let end = git(root, &["rev-parse", "HEAD"]);
+    git(root, &["tag", "v0.3.0"]);
+    git(root, &["checkout", "--detach"]);
+    std::fs::write(root.join("CHANGELOG.md"), "dirty document").unwrap();
+    std::fs::write(root.join(".config/develop-tools.json"), "dirty manifest").unwrap();
+    std::fs::write(root.join("package.json"), "dirty version file").unwrap();
+    let before = snapshot(root);
+    let rendered = notes_args(root, &render_args(&end));
+    assert_eq!(
+        rendered.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&rendered.stderr)
+    );
+    let tagged = notes(root, "v0.3.0");
+    assert_eq!(
+        tagged.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&tagged.stderr)
+    );
+    assert_eq!(rendered.stdout, tagged.stdout);
+    assert_eq!(
+        rendered.stdout,
+        b"Compare: [v0.1.0...v0.3.0](https://github.com/example/project/compare/v0.1.0...v0.3.0)\n\n### Fixed\n\n- Keep the final change.\n  Continue the same item.\n"
+    );
+    assert_eq!(snapshot(root), before);
+}
+
+#[test]
 fn render_reads_fixed_commit_in_detached_dirty_tree_without_mutation() {
     let (dir, end) = fixed_fixture();
     let root = dir.path();

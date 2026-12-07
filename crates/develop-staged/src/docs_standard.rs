@@ -6,7 +6,7 @@ use std::collections::{BTreeSet, HashSet};
 use develop_core::develop_tools_manifest::NotesLanguage;
 
 pub use island_docs::records::{
-    ChangelogStyle, Finding, FindingKind, TODO_ITEM_WARNING_BYTES, inspect_changelog,
+    CHANGELOG_ITEM_WARNING_BYTES, ChangelogStyle, Finding, FindingKind, inspect_changelog,
     inspect_changelog_with_style, inspect_todo,
 };
 use island_docs::records::{changelog_item_date, is_month_heading, parse_month_heading};
@@ -32,6 +32,7 @@ pub fn inspect_changelog_with_git(
     let mut input = Input {
         repo: repo.github_name(),
         changelog_stamp: style.is_stamped(),
+        changelog_format: style.format(),
         changelog_language: style.language(),
         ..Input::default()
     };

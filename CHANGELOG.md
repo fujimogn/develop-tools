@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.28] - 2026-12-07
+
+### Added
+
+- Add comparison figures for measurements without A/A samples and match figures that show results and sources to `evidence-figure`.
+- Support Keep a Changelog release headings, English release stamps, and release-note extraction for repositories that opt in.
+- Let `ci-change-scope --pre-push` identify documentation-only pushes that can skip heavy checks.
+
+### Changed
+
+- Simplify documentation checks by dropping the TODO item length warning, the complete index requirement, and managed-block checksum matching. Broken links still fail validation.
+- Validate documentation folder names against the configured scope and batch Git lookups for commit links.
+- Allow generated Rust CI to free runner disk space before building when configured.
+- Rename Rust source files to snake_case while preserving command and test target names.
+- Update TLS and other Rust dependencies.
+
+### Fixed
+
+- Run heavy checks even when the slot supervisor cannot safely initialize, and report the failure.
+- Recognize reusable jobs in workflows that cannot run on push when checking CI coverage.
+
 ## [0.6.27] - 2026-12-05
 
 ### Fixed

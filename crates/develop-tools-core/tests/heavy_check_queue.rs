@@ -1,4 +1,3 @@
-#[path = "support/heavy_check.rs"]
 mod support;
 
 use std::fs;

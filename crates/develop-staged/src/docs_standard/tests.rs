@@ -11,7 +11,7 @@ fn errors(findings: &[Finding]) -> Vec<&Finding> {
 fn common_limits_are_single_public_contract() {
     assert_eq!(TODO_MAX_BYTES, 36_000);
     assert_eq!(CHANGELOG_MAX_BYTES, 360_000);
-    assert_eq!(TODO_ITEM_WARNING_BYTES, 500);
+    assert_eq!(CHANGELOG_ITEM_WARNING_BYTES, 500);
     assert_eq!(CHANGELOG_ARCHIVE_TARGET_PERCENT, 80);
 }
 
@@ -36,55 +36,13 @@ fn changelog_accepts_exact_byte_cap_and_rejects_one_more_byte() {
 }
 
 #[test]
-fn todo_rejects_completed_items_and_warns_on_large_items() {
-    let large = "x".repeat(TODO_ITEM_WARNING_BYTES);
-    let content = format!("# TODO\n- [x] 完了した作業\n- [ ] {large}\n");
-
-    let findings = inspect_todo(content.as_bytes());
-
+fn todo_rejects_completed_items() {
+    let findings = inspect_todo(b"# TODO\n- [x] completed\n");
     assert!(
         errors(&findings)
             .iter()
             .any(|finding| { finding.line == Some(2) && finding.message.contains("未完了") })
     );
-    assert!(findings.iter().any(|finding| {
-        finding.kind == FindingKind::Warning
-            && finding.line == Some(3)
-            && finding.message.contains("500")
-    }));
-}
-
-#[test]
-fn todo_item_warning_counts_utf8_body_without_its_final_newline() {
-    let single_line = format!("- {}", "あ".repeat((TODO_ITEM_WARNING_BYTES - 2) / 3));
-    assert_eq!(single_line.len(), TODO_ITEM_WARNING_BYTES);
-    let continued = format!(
-        "- 現在地\n  {}",
-        "次".repeat((TODO_ITEM_WARNING_BYTES - "- 現在地".len() - 1 - 2) / 3)
-    );
-    assert_eq!(continued.len(), TODO_ITEM_WARNING_BYTES);
-
-    for item in [&single_line, &continued] {
-        let content = format!("# TODO\n{item}\n");
-        let findings = inspect_todo(content.as_bytes());
-        assert!(
-            !findings
-                .iter()
-                .any(|finding| { finding.kind == FindingKind::Warning && finding.line == Some(2) })
-        );
-    }
-
-    let over_limit = format!("{continued}x");
-    assert_eq!(over_limit.len(), TODO_ITEM_WARNING_BYTES + 1);
-    let content = format!("# TODO\n{over_limit}\n");
-    let findings = inspect_todo(content.as_bytes());
-    assert!(findings.iter().any(|finding| {
-        finding.kind == FindingKind::Warning
-            && finding.line == Some(2)
-            && finding
-                .message
-                .contains(&format!("{} bytes", TODO_ITEM_WARNING_BYTES + 1))
-    }));
 }
 
 #[test]
@@ -162,7 +120,7 @@ fn changelog_rejects_a_month_outside_the_calendar() {
 fn changelog_warns_on_a_large_top_level_item() {
     let content = format!(
         "# Changelog\n> 古い分は git 履歴に任せる。\n\n## 2026-09\n- **成果（2026-09-27）**: {}\n",
-        "x".repeat(TODO_ITEM_WARNING_BYTES)
+        "x".repeat(CHANGELOG_ITEM_WARNING_BYTES)
     );
 
     let findings = inspect_changelog(content.as_bytes());
@@ -200,14 +158,14 @@ fn changelog_month_end_item_byte_count_stops_before_next_month_heading() {
 #[test]
 fn changelog_item_warning_counts_utf8_body_without_its_final_newline() {
     let prefix = "- **成果（2026-09-27）**: ";
-    let summary_bytes = TODO_ITEM_WARNING_BYTES - prefix.len();
+    let summary_bytes = CHANGELOG_ITEM_WARNING_BYTES - prefix.len();
     let summary = format!(
         "{}{}",
         "あ".repeat(summary_bytes / 3),
         "x".repeat(summary_bytes % 3)
     );
     let item = format!("{prefix}{summary}");
-    assert_eq!(item.len(), TODO_ITEM_WARNING_BYTES);
+    assert_eq!(item.len(), CHANGELOG_ITEM_WARNING_BYTES);
 
     let content = format!("# Changelog\n> 古い分は git 履歴に任せる。\n\n## 2026-09\n{item}\n");
     let findings = inspect_changelog(content.as_bytes());
@@ -218,7 +176,7 @@ fn changelog_item_warning_counts_utf8_body_without_its_final_newline() {
     );
 
     let over_limit = format!("{item}x");
-    assert_eq!(over_limit.len(), TODO_ITEM_WARNING_BYTES + 1);
+    assert_eq!(over_limit.len(), CHANGELOG_ITEM_WARNING_BYTES + 1);
     let content =
         format!("# Changelog\n> 古い分は git 履歴に任せる。\n\n## 2026-09\n{over_limit}\n");
     let findings = inspect_changelog(content.as_bytes());
@@ -227,7 +185,7 @@ fn changelog_item_warning_counts_utf8_body_without_its_final_newline() {
             && finding.line == Some(5)
             && finding
                 .message
-                .contains(&format!("{} bytes", TODO_ITEM_WARNING_BYTES + 1))
+                .contains(&format!("{} bytes", CHANGELOG_ITEM_WARNING_BYTES + 1))
     }));
 }
 

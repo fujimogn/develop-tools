@@ -3,18 +3,15 @@
 //! - 共通の必須 file（[`REQUIRED_FILES`]）が tracked にある
 //! - docs 直下の配置は定数表に検査の宣言がある repo に限って確認する
 //! - docs の各 Markdown の最初の非空行（frontmatter の後）は H1
-//! - docs の各 Markdown は、同じ dir か上位 dir（`docs` まで）の索引（`README.md`）から link される
 //! - scope 表で指定された文書は、指定された各 `README.md` から link される
-//!
-//! 移設元との差（design §5.5）: 索引は本文の部分一致ではなく link の宛先で判定し、下位の
-//! `README.md` からの link も索引として数える（移設元の「ADR は `adr/README.md`」はこの特別な場合）。
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::check::Input;
 use crate::constants::{
-    DOCS_DIR, INDEX_FILE_NAME, REQUIRED_FILES, docs_layout_for, index_requirement_for,
-    index_requirements_for, is_index_record_path, is_link_source,
+    DOCS_DIR, INDEX_FILE_NAME, REQUIRED_FILES, SCOPE_COPY_PATH, SCOPE_COPY_PATH_DOT_CONFIG,
+    docs_folders_for, docs_layout_for, index_requirement_for, index_requirements_for,
+    is_link_source, kebab_case,
 };
 use crate::links::{Resolution, resolve};
 use crate::markdown::{fence_mask, link_targets};
@@ -77,6 +74,16 @@ pub fn check(input: &Input) -> Vec<RuleFinding> {
             }
         }
     }
+    if let Some((folders, layout)) = docs_folders_for(repo) {
+        for path in &files {
+            if let Some(problem) = folders.layout_problem(layout, path) {
+                findings.push(
+                    RuleFinding::new(Rule::DocsLayout, path, problem)
+                        .related([SCOPE_COPY_PATH, SCOPE_COPY_PATH_DOT_CONFIG]),
+                );
+            }
+        }
+    }
 
     let docs: Vec<(&str, &str)> = input
         .snapshot
@@ -84,7 +91,11 @@ pub fn check(input: &Input) -> Vec<RuleFinding> {
         .filter(|(path, _)| path.starts_with(&docs_prefix) && is_link_source(repo, path))
         .filter_map(|(path, text)| text.ok().map(|text| (path, text)))
         .collect();
-    let indexed = index_links(&docs);
+    let indexed = if index_requirements_for(repo).next().is_some() {
+        index_links(&docs)
+    } else {
+        BTreeMap::new()
+    };
     let top_index = format!("{docs_prefix}{INDEX_FILE_NAME}");
     for (path, text) in &docs {
         if !first_content_line(text).is_some_and(|line| line.starts_with("# ")) {
@@ -117,26 +128,6 @@ pub fn check(input: &Input) -> Vec<RuleFinding> {
                     .related(missing),
                 );
             }
-            continue;
-        }
-        if is_index_record_path(path) {
-            continue;
-        }
-        let candidates = index_candidates(path);
-        let linked = indexed
-            .get(*path)
-            .is_some_and(|from| candidates.iter().any(|index| from.contains(index.as_str())));
-        if !linked {
-            findings.push(
-                RuleFinding::new(
-                    Rule::Index,
-                    path,
-                    format!(
-                        "索引に載っていません（同じ dir か上位の {INDEX_FILE_NAME} から link してください）"
-                    ),
-                )
-                .related(candidates.iter().map(String::as_str)),
-            );
         }
     }
     for requirement in index_requirements_for(repo) {
@@ -149,16 +140,6 @@ pub fn check(input: &Input) -> Vec<RuleFinding> {
         }
     }
     findings
-}
-
-fn kebab_case(value: &str) -> bool {
-    !value.is_empty()
-        && value.split('-').all(|word| {
-            !word.is_empty()
-                && word
-                    .bytes()
-                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
-        })
 }
 
 fn document_stem(value: &str) -> bool {
@@ -217,23 +198,6 @@ pub(crate) fn index_entry_counts(index: &str, text: &str) -> BTreeMap<String, us
     counts
 }
 
-/// `path` を載せてよい索引: 同じ dir から `docs` までの各 dir の `README.md`（自分自身は除く）。
-fn index_candidates(path: &str) -> Vec<String> {
-    let mut candidates = Vec::new();
-    let mut dir = path;
-    while let Some((parent, _)) = dir.rsplit_once('/') {
-        let index = format!("{parent}/{INDEX_FILE_NAME}");
-        if index != path {
-            candidates.push(index);
-        }
-        if parent == DOCS_DIR {
-            break;
-        }
-        dir = parent;
-    }
-    candidates
-}
-
 /// 最初の非空行を返す。先頭が `---` なら次の `---` までを frontmatter として飛ばす。
 /// 閉じていない frontmatter は全体を飛ばすので None になる。
 pub fn first_content_line(text: &str) -> Option<&str> {
@@ -289,38 +253,6 @@ mod tests {
         );
         assert_eq!(counts.get("docs/adr/0001-one.md"), Some(&1));
         assert_eq!(counts.get("docs/adr/0002-two.md"), Some(&1));
-    }
-
-    #[test]
-    fn documents_are_indexed_from_the_nearest_or_an_upper_index() {
-        let files = [
-            ("docs/README.md", "# d\n[g](guides/)\n[a](guides/a.md)\n"),
-            ("docs/guides/README.md", "# g\n[b](b.md)\n"),
-            ("docs/guides/a.md", "# a\n"),
-            ("docs/guides/b.md", "# b\n"),
-            ("docs/guides/c.md", "# c\n本文に c.md と書いただけ\n"),
-        ];
-        assert_eq!(
-            findings(None, &files),
-            [
-                "docs/guides/c.md: [index] 索引に載っていません（同じ dir か上位の README.md から link してください）"
-            ]
-        );
-    }
-
-    /// 下位の索引は上位の索引から link されていないと、その下の文書ごと見つからない。
-    #[test]
-    fn a_sub_index_itself_needs_an_upper_index() {
-        let files = [
-            ("docs/guides/README.md", "# g\n[b](b.md)\n"),
-            ("docs/guides/b.md", "# b\n"),
-        ];
-        assert_eq!(
-            findings(None, &files),
-            [
-                "docs/guides/README.md: [index] 索引に載っていません（同じ dir か上位の README.md から link してください）"
-            ]
-        );
     }
 
     #[test]

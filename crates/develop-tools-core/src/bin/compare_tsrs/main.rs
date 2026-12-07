@@ -1,6 +1,4 @@
-#[path = "compare-tsrs/child.rs"]
 mod child;
-#[path = "compare-tsrs/diagnostics.rs"]
 mod diagnostics;
 
 use std::collections::BTreeSet;

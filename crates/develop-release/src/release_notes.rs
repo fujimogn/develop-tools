@@ -11,8 +11,9 @@ const FALLBACK_LOG: &str = "release-notes-fallback.jsonl";
 const SUCCESS_LOG: &str = "release-notes-success.jsonl";
 
 use develop_tools_core::develop_tools_manifest::{
-    self, NotesAudience, NotesLanguage, NotesMode, NotesSource, ReleaseNotes,
+    self, ChangelogFormat, NotesAudience, NotesLanguage, NotesMode, NotesSource, ReleaseNotes,
 };
+use develop_tools_core::public_changelog::PublicChangelog;
 use island_llm::settings::{self, Audience};
 use island_llm::transport::Transport;
 use island_llm::{Failure, Output};
@@ -548,6 +549,9 @@ impl ReleaseExtract {
     /// 抽出をそのまま並べた本文（`changelog-additions` は項目、`changelog-section` は節の中身）。
     pub fn render(&self) -> String {
         if let Some(section) = &self.section {
+            if self.previous.is_empty() {
+                return format!("{section}\n");
+            }
             format!("{}\n\n{section}\n", self.compare_line())
         } else if self.items.is_empty() {
             format!("{}\n", self.compare_line())
@@ -621,7 +625,10 @@ pub fn extract_from(
 }
 
 /// tag 入口は終点の印と言語だけを読む。本文方式など他の欄は再抽出の条件にしない。
-fn stamp_settings_at(root: &Path, end: &str) -> Result<(bool, NotesLanguage), String> {
+fn stamp_settings_at(
+    root: &Path,
+    end: &str,
+) -> Result<(bool, NotesLanguage, ChangelogFormat), String> {
     let paths = git(
         root,
         &[
@@ -639,11 +646,16 @@ fn stamp_settings_at(root: &Path, end: &str) -> Result<(bool, NotesLanguage), St
     ]
     .into_iter()
     .find(|path| paths.lines().any(|entry| entry == *path)) else {
-        return Ok((false, NotesLanguage::Ja));
+        return Ok((false, NotesLanguage::Ja, ChangelogFormat::Monthly));
     };
     let raw = git_raw(root, &["show", &format!("{end}:{path}")])?;
     let value: serde_json::Value =
         serde_json::from_str(&raw).map_err(|error| format!("{path}: JSON が不正です: {error}"))?;
+    let format = develop_tools_manifest::release_changelog_format(&value)
+        .map_err(|error| format!("{path}: {error}"))?;
+    if format == ChangelogFormat::KeepAChangelog {
+        return Ok((true, NotesLanguage::En, format));
+    }
     // tag 入口は月次差分を読む。言語の検証は共有 reader に任せ、古い本文方式は解釈しない。
     let mut notes = serde_json::json!({"mode": "changelog-additions"});
     if let Some(language) = value.pointer("/release/notes/language") {
@@ -657,11 +669,11 @@ fn stamp_settings_at(root: &Path, end: &str) -> Result<(bool, NotesLanguage), St
         .get("release")
         .and_then(|release| release.get("changelogStamp"))
     else {
-        return Ok((false, language));
+        return Ok((false, language, format));
     };
     stamp
         .as_bool()
-        .map(|stamp| (stamp, language))
+        .map(|stamp| (stamp, language, format))
         .ok_or_else(|| format!("{path}: release.changelogStamp は boolean で指定してください"))
 }
 
@@ -732,9 +744,24 @@ pub fn extract_release(
         root,
         &["rev-parse", "--verify", &format!("{end}^{{commit}}")],
     )?;
-    release_version_at(root, &end, tag)?;
-    let base = resolve_base(root, &format!("{end}^"), repo_arg)?;
-    let (stamped, language) = stamp_settings_at(root, &end)?;
+    let version = release_version_at(root, &end, tag)?;
+    let parent = format!("{end}^");
+    let stamp_settings = stamp_settings_at(root, &end);
+    if matches!(stamp_settings, Ok((_, _, ChangelogFormat::KeepAChangelog))) {
+        let base = public_release_base(root, &parent, repo_arg)?;
+        let version = version.to_string();
+        if !base.previous.is_empty() {
+            check_public_version_is_new(
+                root,
+                &format!("refs/tags/{}^{{commit}}", base.previous),
+                &version,
+            )?;
+        }
+        let change = public_extract_at(root, &end, &version, false)?;
+        return public_release_extract(root, &end, &base, tag, change);
+    }
+    let base = resolve_base(root, &parent, repo_arg)?;
+    let (stamped, language, _) = stamp_settings?;
     if stamped {
         let changelog = git_raw(root, &["show", &format!("{end}:CHANGELOG.md")])?;
         validate_stamped_text(&changelog, &base.repo, language)?;
@@ -746,6 +773,87 @@ pub fn extract_release(
 pub fn release_notes(root: &Path, tag: &str, repo_arg: Option<&str>) -> Result<String, String> {
     let end = format!("refs/tags/{tag}");
     extract_release(root, &end, tag, repo_arg).map(|extract| extract.render())
+}
+
+/// 英語の初回 Release では、祖先に tag が無いときだけ compare を省く。
+fn public_release_base(
+    root: &Path,
+    parent: &str,
+    repo_arg: Option<&str>,
+) -> Result<ReleaseBase, String> {
+    if git(root, &["tag", "--merged", parent])?.is_empty() {
+        return Ok(ReleaseBase {
+            previous: String::new(),
+            repo: resolve_repo(root, repo_arg)?,
+        });
+    }
+    resolve_base(root, parent, repo_arg)
+}
+
+fn check_public_version_is_new(root: &Path, from: &str, version: &str) -> Result<(), String> {
+    // 古い tag からの移行では月別と英語版節があり得る。既存の版見出しの読み方で
+    // どちらの形でも版の再使用を拒否する。過去に CHANGELOG が無い場合は比較対象が無い。
+    let paths = git(
+        root,
+        &["ls-tree", "--name-only", from, "--", "CHANGELOG.md"],
+    )?;
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let previous = git_raw(root, &["show", &format!("{from}:CHANGELOG.md")])?;
+    if !matches!(
+        extract_changelog_section(&previous, version),
+        Err(SectionError::Missing { undated: false })
+    ) {
+        return Err(
+            "public_changelog_version_exists: The version already exists at the base".to_owned(),
+        );
+    }
+    Ok(())
+}
+
+fn public_extract_at(
+    root: &Path,
+    end: &str,
+    version: &str,
+    allow_unreleased: bool,
+) -> Result<ChangelogSection, String> {
+    let changelog = git_raw(root, &["show", &format!("{end}:CHANGELOG.md")])?;
+    let sections = PublicChangelog::parse(&changelog)?;
+    let content = if let Some(section) = sections.release(version) {
+        section
+    } else if allow_unreleased && sections.unreleased_has_entries() {
+        sections.unreleased()
+    } else {
+        return Err(
+            "section_missing: A non-empty section for the release version is required".to_owned(),
+        );
+    };
+    let body = content.trim_matches(['\r', '\n']).to_owned();
+    let items = section_items(&body);
+    if items.is_empty() {
+        return Err("section_empty: A release must have at least one changelog item".to_owned());
+    }
+    Ok(ChangelogSection { body, items })
+}
+
+fn public_release_extract(
+    root: &Path,
+    end: &str,
+    base: &ReleaseBase,
+    tag: &str,
+    section: ChangelogSection,
+) -> Result<ReleaseExtract, String> {
+    let commit_links = section.verified_links(root, end)?;
+    Ok(ReleaseExtract {
+        previous: base.previous.clone(),
+        tag: tag.to_owned(),
+        repo: base.repo.clone(),
+        items: section.items,
+        commit_links,
+        section: Some(section.body),
+        language: NotesLanguage::En,
+    })
 }
 
 /// 版の節の中身と、AI の入力にするトップレベルの箇条。
@@ -1199,14 +1307,6 @@ pub fn declared_notes(root: &Path) -> Result<Option<DeclaredNotes>, String> {
     normalize_notes(&notes).map(Some)
 }
 
-fn declares_stamp(root: &Path) -> Result<bool, String> {
-    let manifest = develop_tools_manifest::locate_in(|path| Ok(root.join(path).is_file()))?;
-    if manifest.is_none() {
-        return Ok(false);
-    }
-    Ok(crate::preflight::read_declaration(root)?.changelog_stamp)
-}
-
 fn validate_stamped_text(
     changelog: &str,
     repo: &str,
@@ -1265,6 +1365,7 @@ pub struct PreparedNotes {
     base: Option<ReleaseBase>,
     tag: String,
     monthly_first: Option<(String, ReleaseBody)>,
+    public: Option<(String, ReleaseExtract)>,
 }
 
 /// `HEAD` を版 commit の親として材料を決める。版の節が使えなければ理由 code で止める
@@ -1284,7 +1385,46 @@ pub fn prepare_notes_with_first_release_base(
     tag: &str,
     first_release_base: Option<&str>,
 ) -> Result<PreparedNotes, String> {
-    if declares_stamp(root)? {
+    let declaration = develop_tools_manifest::locate_in(|path| Ok(root.join(path).is_file()))?
+        .map(|_| crate::preflight::read_declaration(root))
+        .transpose()?;
+    if let Some(declaration) = &declaration
+        && declaration.changelog_format == ChangelogFormat::KeepAChangelog
+    {
+        if first_release_base.is_some() {
+            return Err(
+                "first_release_base_invalid: --first-release-base is only for monthly changelogs"
+                    .to_owned(),
+            );
+        }
+        let head = git(root, &["rev-parse", "HEAD^{commit}"])?;
+        let version = declaration
+            .tag_prefix
+            .parse(tag)
+            .ok_or("予定 tag が宣言した規則と一致しません")?;
+        let base = public_release_base(root, &head, None)?;
+        let previous = &base.previous;
+        if !previous.is_empty() {
+            check_public_version_is_new(
+                root,
+                &format!("refs/tags/{previous}^{{commit}}"),
+                &version.to_string(),
+            )?;
+        }
+        let section = public_extract_at(root, &head, &version.to_string(), true)?;
+        let extract = public_release_extract(root, &head, &base, tag, section)?;
+        return Ok(PreparedNotes {
+            declared,
+            base: None,
+            tag: tag.to_owned(),
+            monthly_first: None,
+            public: Some((head, extract)),
+        });
+    }
+    let stamped = declaration
+        .as_ref()
+        .is_some_and(|declaration| declaration.changelog_stamp);
+    if stamped {
         let repo = remote_repo(root)?;
         let changelog = git_raw(root, &["show", "HEAD:CHANGELOG.md"])?;
         validate_stamped_text(&changelog, &repo, declared.language)?;
@@ -1315,7 +1455,7 @@ pub fn prepare_notes_with_first_release_base(
         &["rev-parse", "--verify", "--end-of-options", "HEAD^{commit}"],
     )?;
     let monthly_first = if let Some(from) = first_release_base {
-        if declared.source != NotesSource::ChangelogAdditions || !declares_stamp(root)? {
+        if declared.source != NotesSource::ChangelogAdditions || !stamped {
             return Err("first_release_base_invalid: 月次の刻印対象でだけ指定できます".to_owned());
         }
         let oid_length = match git(root, &["rev-parse", "--show-object-format"])?.as_str() {
@@ -1407,14 +1547,13 @@ pub fn prepare_notes_with_first_release_base(
         base,
         tag: tag.to_owned(),
         monthly_first,
+        public: None,
     };
     if prepared.monthly_first.is_some() {
         return Ok(prepared);
     }
     if prepared.base.is_none() || declared.source == NotesSource::ChangelogSection {
-        if prepared.base.is_none()
-            && declared.source == NotesSource::ChangelogAdditions
-            && declares_stamp(root)?
+        if prepared.base.is_none() && declared.source == NotesSource::ChangelogAdditions && stamped
         {
             let changelog = git_raw(root, &["show", "HEAD:CHANGELOG.md"])?;
             let mut monthly = MonthlyItems::default();
@@ -1425,8 +1564,11 @@ pub fn prepare_notes_with_first_release_base(
         let section = prepared.section_at(root, &head)?;
         // A改の項目はHEADでは月直下にある。版commit後に初めてlink検証が失敗しないよう、
         // 同じ移動・刻印をメモリ上で行い、予定の小節を固定HEADの履歴で照合する。
-        let section = if declared.source == NotesSource::ChangelogSection && declares_stamp(root)? {
-            let prefix = crate::preflight::read_declaration(root)?.tag_prefix;
+        let section = if let Some(declaration) = &declaration
+            && stamped
+            && declared.source == NotesSource::ChangelogSection
+        {
+            let prefix = &declaration.tag_prefix;
             let version = prefix
                 .parse(tag)
                 .ok_or("予定 tag が宣言した規則と一致しません")?;
@@ -1436,7 +1578,7 @@ pub fn prepare_notes_with_first_release_base(
                 version,
                 &remote_repo(root)?,
                 Some(declared),
-                &prefix,
+                prefix,
             )?;
             extract_changelog_section(&stamped, &version.to_string())
                 .map_err(|error| format!("release.notes の予定版小節を作れません（{error}）"))?
@@ -1447,7 +1589,7 @@ pub fn prepare_notes_with_first_release_base(
     } else {
         // 版 commit を作る前に、追記に含まれる刻印の構造エラーも検出する。
         prepared.extract(root, "HEAD")?;
-        if declares_stamp(root)? {
+        if stamped {
             // 前 tag から変わっていない ⏳ も、版の刻印で新たな変更行になる。
             // stamp と同じ短い印を読み、抽出対象の月別項目だけを事前検証する。
             use develop_tools_core::changelog_title::{self, Stamp};
@@ -1476,6 +1618,16 @@ impl PreparedNotes {
         settings_path: &Path,
         runtime: &AiRuntime<'_>,
     ) -> Result<ReleaseBody, String> {
+        if let Some((_, prepared)) = &self.public {
+            let extract = self.extract(root, end)?;
+            if prepared.previous.is_empty() {
+                return Ok(ReleaseBody {
+                    text: extract.render(),
+                    source: BodySource::FirstRelease,
+                });
+            }
+            return Ok(self.finalize_release_body(root, &extract, no_ai, settings_path, runtime));
+        }
         if let Some((parent, body)) = &self.monthly_first {
             let actual_parent = git(root, &["rev-parse", &format!("{end}^")])?;
             if &actual_parent != parent {
@@ -1504,12 +1656,23 @@ impl PreparedNotes {
             });
         }
         let extract = self.extract(root, end)?;
-        let body = release_body(&extract, self.plan(), no_ai, settings_path, runtime);
+        Ok(self.finalize_release_body(root, &extract, no_ai, settings_path, runtime))
+    }
+
+    fn finalize_release_body(
+        &self,
+        root: &Path,
+        extract: &ReleaseExtract,
+        no_ai: bool,
+        settings_path: &Path,
+        runtime: &AiRuntime<'_>,
+    ) -> ReleaseBody {
+        let body = release_body(extract, self.plan(), no_ai, settings_path, runtime);
         let rendered = finalize_body(root, &self.tag, body);
         if rendered.diagnostic.get("recording_warning").is_some() {
             eprintln!("release: fallback_reason_unrecorded（fallback 理由を保存できませんでした）");
         }
-        Ok(rendered.body)
+        rendered.body
     }
 
     pub fn plan(&self) -> NotesPlan {
@@ -1518,6 +1681,30 @@ impl PreparedNotes {
 
     /// 終点の commit の CHANGELOG から抽出する。
     pub fn extract(&self, root: &Path, end: &str) -> Result<ReleaseExtract, String> {
+        if let Some((parent, prepared)) = &self.public {
+            let end = git(
+                root,
+                &["rev-parse", "--verify", &format!("{end}^{{commit}}")],
+            )?;
+            if &end != parent {
+                let actual_parent = git(root, &["rev-parse", &format!("{end}^")])?;
+                if &actual_parent != parent {
+                    return Err(
+                        "public_changelog_parent: Release commit does not follow the fixed parent"
+                            .to_owned(),
+                    );
+                }
+                let version = release_version_at(root, &end, &self.tag)?;
+                let sealed = public_extract_at(root, &end, &version.to_string(), false)?;
+                if Some(sealed.body.as_str()) != prepared.section.as_deref() {
+                    return Err(
+                        "public_changelog_changed: Stamped section differs from the prepared body"
+                            .to_owned(),
+                    );
+                }
+            }
+            return Ok(prepared.clone());
+        }
         let base = self
             .base
             .as_ref()
@@ -2018,6 +2205,7 @@ pub struct FixedNotes {
     tag: String,
     declared: DeclaredNotes,
     stamped: bool,
+    public_version: Option<crate::Version>,
 }
 
 impl FixedNotes {
@@ -2081,7 +2269,7 @@ impl FixedNotes {
         git(root, &["merge-base", "--is-ancestor", &from_oid, &to_oid])
             .map_err(|_| "from は to の祖先である必要があります".to_owned())?;
         release_version_at(root, &from_oid, from)?;
-        release_version_at(root, &to_oid, tag)?;
+        let version = release_version_at(root, &to_oid, tag)?;
         let repo = resolve_repo(root, repo)?;
         let paths = git(
             root,
@@ -2115,6 +2303,8 @@ impl FixedNotes {
             tag: tag.to_owned(),
             declared: normalize_notes(&notes)?,
             stamped: declaration.changelog_stamp,
+            public_version: (declaration.changelog_format == ChangelogFormat::KeepAChangelog)
+                .then_some(version),
         })
     }
 
@@ -2124,6 +2314,12 @@ impl FixedNotes {
     }
 
     fn extract_with_warning(&self, human_warning: bool) -> Result<ReleaseExtract, String> {
+        if let Some(version) = self.public_version {
+            let version = version.to_string();
+            check_public_version_is_new(&self.root, &self.from, &version)?;
+            let section = public_extract_at(&self.root, &self.to, &version, true)?;
+            return public_release_extract(&self.root, &self.to, &self.base, &self.tag, section);
+        }
         if self.stamped {
             let changelog = git_raw(&self.root, &["show", &format!("{}:CHANGELOG.md", self.to)])?;
             validate_stamped_text(&changelog, &self.base.repo, self.declared.language)?;

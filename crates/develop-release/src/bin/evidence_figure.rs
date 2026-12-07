@@ -150,8 +150,12 @@ fn render(input: &str) -> Result<String, String> {
     let subtitle = field_text(table, "subtitle", 40)?;
     match field(table, "kind").and_then(DeValue::as_str) {
         Some("comparison") => render_comparison(input, table, title, subtitle),
+        Some("comparison-no-aa") => render_comparison_without_aa(input, table, title, subtitle),
+        Some("match") => render_match(input, table, title, subtitle),
         Some("layout") => render_layout(table, title, subtitle),
-        _ => Err(format!("{INVALID}: kind must be comparison or layout")),
+        _ => Err(format!(
+            "{INVALID}: kind must be comparison, comparison-no-aa, match or layout"
+        )),
     }
 }
 
@@ -268,39 +272,53 @@ fn measurement(input: &str, table: &DeTable<'_>, key: &str) -> Result<Decimal, S
     let item = field(table, key)
         .and_then(DeValue::as_table)
         .ok_or_else(|| format!("{INVALID}: {key} must contain value and source"))?;
+    let value = decimal_field(input, item, "value", &format!("{key}.value"))?;
+    evidence_source(item, "source", &format!("{key}.source"))?;
+    Ok(value)
+}
+
+fn decimal_field(
+    input: &str,
+    table: &DeTable<'_>,
+    key: &str,
+    label: &str,
+) -> Result<Decimal, String> {
     // Use the source span because decoding TOML numbers removes separators.
     let format_error =
-        || format!("{NUMBER_FORMAT}: {key}.value must be a plain decimal integer or fraction");
-    let token = item
-        .get("value")
+        || format!("{NUMBER_FORMAT}: {label} must be a plain decimal integer or fraction");
+    let token = table
+        .get(key)
         .filter(|value| matches!(value.get_ref(), DeValue::Integer(_) | DeValue::Float(_)))
         .and_then(|value| input.get(value.span()))
         .ok_or_else(format_error)?;
-    let value = Decimal::from_decimal(token).map_err(|code| {
+    Decimal::from_decimal(token).map_err(|code| {
         if code == NUMBER_FORMAT {
             format_error()
         } else {
-            format!("{NUMBER_RANGE}: {key}.value must fit in i128 with at most {MAX_DECIMAL_PLACES} decimal places")
+            format!("{NUMBER_RANGE}: {label} must fit in i128 with at most {MAX_DECIMAL_PLACES} decimal places")
         }
-    })?;
-    let valid_source = field(item, "source")
+    })
+}
+
+fn evidence_source<'a>(table: &'a DeTable<'_>, key: &str, label: &str) -> Result<&'a str, String> {
+    field(table, key)
         .and_then(DeValue::as_str)
-        .and_then(|source| source.rsplit_once(':'))
-        .is_some_and(|(file, lines)| {
-            let valid_line = |line: &str| line.parse::<u32>().is_ok_and(|n| n > 0);
-            !file.is_empty()
-                && !file.chars().any(char::is_control)
-                && lines.split_once('-').map_or_else(
-                    || valid_line(lines),
-                    |(first, last)| valid_line(first) && valid_line(last),
-                )
-        });
-    if !valid_source {
-        return Err(format!(
-            "{INVALID}: {key}.source must be file:line or file:first-last"
-        ));
-    }
-    Ok(value)
+        .filter(|source| {
+            source.rsplit_once(':').is_some_and(|(file, lines)| {
+                let valid_line = |line: &str| line.parse::<u32>().is_ok_and(|n| n > 0);
+                !file.is_empty()
+                    && !file.chars().any(char::is_control)
+                    && lines.split_once('-').map_or_else(
+                        || valid_line(lines),
+                        |(first, last)| valid_line(first) && valid_line(last),
+                    )
+            })
+        })
+        .ok_or_else(|| format!("{INVALID}: {label} must be file:line or file:first-last"))
+}
+
+fn display_source(table: &DeTable<'_>, key: &str, label: &str) -> Result<String, String> {
+    short_text(evidence_source(table, key, label)?, label, 48)
 }
 
 fn start_svg(height: u32, title: &str, subtitle: &str) -> String {
@@ -401,7 +419,27 @@ fn render_comparison(
         r##"<text x="32" y="111" font-size="16" font-weight="600">{metric}・短いほど優秀</text>"##
     )
     .unwrap();
-    let largest = before_units.max(after_units);
+    write_comparison_bars(
+        &mut svg,
+        &unit,
+        [(before, before_units), (after, after_units)],
+    );
+    writeln!(
+        svg,
+        r##"<path d="M32 264H688" stroke="#cbd5e1"/>
+<text x="32" y="297" font-size="22" font-weight="700" fill="{color}">{conclusion}</text>
+<text x="32" y="325" font-size="15" fill="#475569">A/A 最大絶対対差 {aa} {unit}</text>"##
+    )
+    .unwrap();
+    Ok(finish(svg))
+}
+
+fn write_comparison_bars(
+    svg: &mut String,
+    unit: &str,
+    [(before, before_units), (after, after_units)]: [(Decimal, i128); 2],
+) {
+    let largest = before_units.max(after_units).max(1);
     for (label, value, units, color, y) in [
         ("変更前", before, before_units, "#64748b", 151),
         ("変更後", after, after_units, "#0369a1", 211),
@@ -418,13 +456,240 @@ fn render_comparison(
         )
         .unwrap();
     }
+}
+
+fn allowed_fields(table: &DeTable<'_>, label: &str, allowed: &[&str]) -> Result<(), String> {
+    if let Some(key) = table
+        .keys()
+        .find(|key| !allowed.contains(&key.get_ref().as_ref()))
+    {
+        return Err(format!(
+            "{INVALID}: unexpected {label} field {}",
+            key.get_ref()
+        ));
+    }
+    Ok(())
+}
+
+fn named_table<'a, 'i>(table: &'a DeTable<'i>, key: &str) -> Result<&'a DeTable<'i>, String> {
+    field(table, key)
+        .and_then(DeValue::as_table)
+        .ok_or_else(|| format!("{INVALID}: {key} must be a table"))
+}
+
+fn render_comparison_without_aa(
+    input: &str,
+    table: &DeTable<'_>,
+    title: String,
+    subtitle: String,
+) -> Result<String, String> {
+    allowed_fields(
+        table,
+        "comparison-no-aa",
+        &[
+            "kind", "title", "subtitle", "metric", "unit", "before", "after",
+        ],
+    )?;
+    let metric = field_text(table, "metric", 28)?;
+    let unit = field_text(table, "unit", 8)?;
+    let read_value = |key: &str| {
+        let item = named_table(table, key)?;
+        allowed_fields(item, key, &["value", "source"])?;
+        let value = decimal_field(input, item, "value", &format!("{key}.value"))?;
+        if value.mantissa < 0 {
+            return Err(format!("{INVALID}: {key}.value must be nonnegative"));
+        }
+        let source = display_source(item, "source", &format!("{key}.source"))?;
+        Ok((value, source))
+    };
+    let (before, before_source) = read_value("before")?;
+    let (after, after_source) = read_value("after")?;
+    let places = before.places.max(after.places);
+    let units = |value: Decimal, label: &str| {
+        value.units_at(places).ok_or_else(|| {
+            format!("{NUMBER_RANGE}: {label}.value overflows i128 at {places} decimal places")
+        })
+    };
+
+    let mut svg = start_svg(363, &title, &subtitle);
     writeln!(
         svg,
-        r##"<path d="M32 264H688" stroke="#cbd5e1"/>
-<text x="32" y="297" font-size="22" font-weight="700" fill="{color}">{conclusion}</text>
-<text x="32" y="325" font-size="15" fill="#475569">A/A 最大絶対対差 {aa} {unit}</text>"##
+        r#"<text x="32" y="111" font-size="16" font-weight="600">{metric}</text>"#
     )
     .unwrap();
+    write_comparison_bars(
+        &mut svg,
+        &unit,
+        [
+            (before, units(before, "before")?),
+            (after, units(after, "after")?),
+        ],
+    );
+    writeln!(
+        svg,
+        r##"<path d="M32 254H688" stroke="#cbd5e1"/>
+<text x="32" y="283" font-size="18" font-weight="700">A/A の幅は未採取。差の大きさは判定していない</text>
+<text x="32" y="315" font-size="12" fill="#475569">変更前の出典：{before_source}</text>
+<text x="32" y="337" font-size="12" fill="#475569">変更後の出典：{after_source}</text>"##
+    ).unwrap();
+    Ok(finish(svg))
+}
+
+fn count_games(table: &DeTable<'_>, key: &str) -> Result<i128, String> {
+    field(table, key)
+        .and_then(DeValue::as_integer)
+        .filter(|value| value.radix() == 10)
+        .and_then(|value| value.as_str().parse::<i64>().ok())
+        .filter(|&count| count >= 0)
+        .map(i128::from)
+        .ok_or_else(|| format!("{INVALID}: {key} must be a nonnegative decimal integer"))
+}
+
+fn confidence_interval(input: &str, table: &DeTable<'_>) -> Result<[String; 4], String> {
+    allowed_fields(
+        table,
+        "interval",
+        &["rate", "level", "lower", "upper", "method", "source"],
+    )?;
+    let label = match field(table, "rate").and_then(DeValue::as_str) {
+        Some("win_rate") => "勝率",
+        Some("score_rate") => "得点率",
+        _ => {
+            return Err(format!(
+                "{INVALID}: interval.rate must be win_rate or score_rate"
+            ));
+        }
+    };
+    let percentage = |key: &str| {
+        let name = format!("interval.{key}");
+        let decimal = decimal_field(input, table, key, &name)?;
+        let divisor = 10_i128.pow(decimal.places);
+        let whole = decimal.mantissa / divisor;
+        if decimal.mantissa < 0 || whole > 100 || (whole == 100 && decimal.mantissa % divisor != 0)
+        {
+            return Err(format!("{INVALID}: {name} must be between 0 and 100"));
+        }
+        Ok(decimal)
+    };
+    let level = percentage("level")?;
+    let lower = percentage("lower")?;
+    let upper = percentage("upper")?;
+    let places = lower.places.max(upper.places);
+    let lower_units = lower
+        .units_at(places)
+        .ok_or_else(|| format!("{NUMBER_RANGE}: interval.lower overflows when aligned"))?;
+    let upper_units = upper
+        .units_at(places)
+        .ok_or_else(|| format!("{NUMBER_RANGE}: interval.upper overflows when aligned"))?;
+    if level.mantissa == 0
+        || (level.places == 0 && level.mantissa == 100)
+        || lower_units > upper_units
+    {
+        return Err(format!(
+            "{INVALID}: interval requires 0 < level < 100 and lower <= upper"
+        ));
+    }
+    let method = field_text(table, "method", 38)?;
+    let source = display_source(table, "source", "interval.source")?;
+    Ok([
+        format!("{label} {level}% 信頼区間"),
+        format!("{lower}% 〜 {upper}%"),
+        format!("区間の方法：{method}"),
+        format!("区間の出典：{source}"),
+    ])
+}
+
+fn registered_verdict(table: &DeTable<'_>) -> Result<[String; 4], String> {
+    allowed_fields(table, "verdict", &["value", "protocol_source", "source"])?;
+    let value = field_text(table, "value", 30)?;
+    let protocol = display_source(table, "protocol_source", "verdict.protocol_source")?;
+    let source = display_source(table, "source", "verdict.source")?;
+    Ok([
+        "事前登録判定".to_owned(),
+        format!("判定結果：{value}"),
+        format!("事前登録の出典：{protocol}"),
+        format!("判定結果の出典：{source}"),
+    ])
+}
+
+fn render_match(
+    input: &str,
+    table: &DeTable<'_>,
+    title: String,
+    subtitle: String,
+) -> Result<String, String> {
+    allowed_fields(
+        table,
+        "match",
+        &[
+            "kind",
+            "title",
+            "subtitle",
+            "conditions",
+            "conditions_source",
+            "wins",
+            "losses",
+            "draws",
+            "counts_source",
+            "interval",
+            "verdict",
+        ],
+    )?;
+    let conditions = field_text(table, "conditions", 40)?;
+    let conditions_source = display_source(table, "conditions_source", "conditions_source")?;
+    let counts_source = display_source(table, "counts_source", "counts_source")?;
+    let wins = count_games(table, "wins")?;
+    let losses = count_games(table, "losses")?;
+    let draws = count_games(table, "draws")?;
+    let games = wins + losses + draws;
+    if games == 0 {
+        return Err(format!("{INVALID}: total games must be positive"));
+    }
+    let [summary, detail, method_or_protocol, source] =
+        match (field(table, "interval"), field(table, "verdict")) {
+            (Some(_), None) => confidence_interval(input, named_table(table, "interval")?)?,
+            (None, Some(_)) => registered_verdict(named_table(table, "verdict")?)?,
+            _ => {
+                return Err(format!(
+                    "{INVALID}: match requires exactly one of interval or verdict"
+                ));
+            }
+        };
+
+    let rate = (wins * 10_000 + games / 2) / games;
+    let mut svg = start_svg(450, &title, &subtitle);
+    writeln!(
+        svg,
+        r##"<text x="32" y="108" font-size="16">{conditions}</text>
+<text x="32" y="129" font-size="12" fill="#475569">条件の出典：{conditions_source}</text>
+<text x="32" y="164" font-size="22" font-weight="700">勝率 {}.{:02}%</text>
+<text x="688" y="164" text-anchor="end" font-size="16">{games} 局</text>"##,
+        rate / 100,
+        rate % 100
+    )
+    .unwrap();
+    for (label, count, color, y) in [
+        ("勝", wins, "#0369a1", 193),
+        ("敗", losses, "#9a3412", 227),
+        ("分", draws, "#64748b", 261),
+    ] {
+        let width = bar_width(count, games);
+        writeln!(
+            svg,
+            r##"<text x="32" y="{y}" font-size="15">{count} {label}</text>
+<rect x="32" y="{}" width="656" height="8" rx="4" fill="#e2e8f0"/>
+<rect x="32" y="{}" width="{width:.2}" height="8" rx="4" fill="{color}"/>"##,
+            y + 6,
+            y + 6
+        )
+        .unwrap();
+    }
+    writeln!(svg, r##"<text x="32" y="300" font-size="12" fill="#475569">局数・勝率の出典：{counts_source}</text>
+<path d="M32 317H688" stroke="#cbd5e1"/>
+<text x="32" y="347" font-size="18" font-weight="700">{summary}</text>
+<text x="32" y="374" font-size="15">{detail}</text>
+<text x="32" y="399" font-size="12" fill="#475569">{method_or_protocol}</text>
+<text x="32" y="422" font-size="12" fill="#475569">{source}</text>"##).unwrap();
     Ok(finish(svg))
 }
 

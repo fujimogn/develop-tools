@@ -36,8 +36,8 @@ pub enum Scope {
     Heavy,
 }
 
-// 記録文書だけを許す。ほかの docs と配布・CI 資材は heavy にする。
-fn is_light_path(path: &str) -> bool {
+// CI と Shipper の軽量判定には、従来の記録パスを使う。
+fn is_ci_light_path(path: &str) -> bool {
     path == "TODO.md"
         || path == "CHANGELOG.md"
         || (path.starts_with("docs/reviews/")
@@ -46,7 +46,7 @@ fn is_light_path(path: &str) -> bool {
 }
 
 pub fn classify_paths(paths: Option<&[String]>) -> Scope {
-    classify_paths_with(paths, is_light_path)
+    classify_paths_with(paths, is_ci_light_path)
 }
 
 fn classify_paths_with(paths: Option<&[String]>, allowed: impl Fn(&str) -> bool) -> Scope {
@@ -93,7 +93,7 @@ pub fn decide_shipper_scope(
     }
     let docs_standard_is_tracked = std::cell::OnceCell::new();
     classify_paths_with(paths, |path| {
-        is_light_path(path)
+        is_ci_light_path(path)
             || (path == DOCS_STANDARD
                 && *docs_standard_is_tracked.get_or_init(|| {
                     git(root, &["ls-tree", head, "--", DOCS_STANDARD]).is_some_and(|entry| {
@@ -108,6 +108,13 @@ fn git(root: &Path, args: &[&str]) -> Option<Vec<u8>> {
     command.arg("--no-replace-objects").args(args);
     let output = process::output_retrying_text_file_busy(&mut command).ok()?;
     output.status.success().then_some(output.stdout)
+}
+
+fn is_pre_push_light_path(path: &str) -> bool {
+    path.ends_with(".md")
+        && !path
+            .split('/')
+            .any(|component| matches!(component, "tests" | "fixtures"))
 }
 
 /// Skip only a single complete update of the configured integration ref.
@@ -152,7 +159,7 @@ pub fn decide_pre_push_scope(root: &Path, input: &str) -> Scope {
             return Scope::Heavy;
         };
         let mut modes = header.split(|byte| *byte == b' ');
-        if !is_light_path(path)
+        if !is_pre_push_light_path(path)
             || !matches!(modes.next(), Some(b":100644" | b":000000"))
             || !matches!(modes.next(), Some(b"100644" | b"000000"))
         {
@@ -236,7 +243,7 @@ mod tests {
     }
 
     #[test]
-    fn only_the_narrow_document_set_is_light() {
+    fn ci_keeps_the_narrow_document_set_light() {
         assert_eq!(
             classify_paths(Some(&paths(&[
                 "docs/reviews/a.md",

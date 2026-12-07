@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.30] - 2026-12-07
+
+### Changed
+
+- Skip heavy pre-push checks for Markdown-only updates to an existing integration branch. Markdown under any `tests/` or `fixtures/` directory still requires full checks. Use `rg` to find tests that read Markdown outside those directories. Run the relevant tests in pre-commit if they need to catch documentation changes before push.
+
 ## [0.6.29] - 2026-12-07
 
 ### Added

@@ -220,6 +220,18 @@ sh tests/release-contracts.sh
 TEST_SHELL="$(command -v bash)" bash tests/resolve.sh
 ```
 
+## ci-change-scope
+
+Pass Git's pre-push ref updates on standard input to `ci-change-scope --pre-push`.
+A single fast-forward update of an existing integration branch can skip heavy tests
+when every changed path in the pushed commits is a regular `.md` file outside
+`tests/` and `fixtures/` directories. The command exits 0 when the hook can skip
+and 1 when it should run its full checks. Hosted CI keeps its own scope rules.
+
+Use `rg` to check whether tests read Markdown files from other directories.
+If those tests should run before push, add a pre-commit job that runs only the
+relevant tests.
+
 ## run-heavy-check
 
 `run-heavy-check [--executor-context=headless-sandbox] [--] <command...>` は argv を

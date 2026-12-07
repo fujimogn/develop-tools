@@ -339,6 +339,54 @@ fn pre_push_only_skips_a_single_existing_integration_branch_with_record_changes(
 }
 
 #[test]
+fn pre_push_skips_markdown_outside_test_and_fixture_directories() {
+    use std::{io::Write, process::Stdio};
+
+    let repo = scope_repo();
+    let root = repo.path();
+    let before = commit(root, develop_tools_core::develop_tools_manifest::PATH, "{}");
+    for path in [
+        "README.md",
+        "AGENTS.md",
+        "docs/reference/a.md",
+        "openspec/x.md",
+        "skills/x/SKILL.md",
+    ] {
+        commit(root, path, "# Documentation\n");
+    }
+    let docs_head = git(root, &["rev-parse", "HEAD"]);
+    let pre_push = |head: &str| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_ci-change-scope"))
+            .current_dir(root)
+            .arg("--pre-push")
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        writeln!(
+            child.stdin.take().unwrap(),
+            "refs/heads/topic {head} refs/heads/main {before}",
+        )
+        .unwrap();
+        child.wait().unwrap().code()
+    };
+
+    for path in [
+        "tests/x.md",
+        "fixtures/x.md",
+        "crates/tool/tests/nested/x.md",
+        "examples/fixtures/x.md",
+        "docs/reference/a.json",
+    ] {
+        git(root, &["switch", "--detach", &docs_head]);
+        let head = commit(root, path, "changes\n");
+        assert_eq!(pre_push(&head), Some(1), "{path}");
+    }
+
+    assert_eq!(pre_push(&docs_head), Some(0));
+    assert_cli(root, "push", "false", &before, &docs_head, false);
+}
+
+#[test]
 fn pre_push_reads_the_integration_branch_from_the_pushed_commit() {
     use std::{io::Write, process::Stdio};
 

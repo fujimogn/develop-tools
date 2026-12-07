@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.31] - 2026-12-07
+
+### Security
+
+- Update `serde_json` to 1.0.157 to address RUSTSEC-2026-0649 and RUSTSEC-2026-0650.
+
+### Notes
+
+- Since 0.6.30, a push that changes only Markdown files skips the full test suite in `ci-change-scope --pre-push`. If tests read repository Markdown such as design documents, run those tests in pre-commit or treat Markdown changes as a full-test change in your check entry point.
+
 ## [0.6.30] - 2026-12-07
 
 ### Changed

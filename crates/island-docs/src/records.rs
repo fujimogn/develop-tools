@@ -107,12 +107,21 @@ pub enum ChangelogStyle {
     ParenthesizedEn,
     StampedEn,
     KeepAChangelog,
+    GitLog(NotesLanguage),
     /// 旧形式の比較試験用。宣言からは選ばない。
     Compact,
 }
 
 impl ChangelogStyle {
-    pub fn from_format(format: ChangelogFormat, enabled: bool, language: NotesLanguage) -> Self {
+    pub fn from_format(
+        format: ChangelogFormat,
+        enabled: bool,
+        language: NotesLanguage,
+        git_log: bool,
+    ) -> Self {
+        if git_log {
+            return Self::GitLog(language);
+        }
         match format {
             ChangelogFormat::Monthly => Self::from_language(enabled, language),
             ChangelogFormat::KeepAChangelog => Self::KeepAChangelog,
@@ -138,6 +147,7 @@ impl ChangelogStyle {
     pub fn language(self) -> NotesLanguage {
         match self {
             Self::ParenthesizedEn | Self::StampedEn | Self::KeepAChangelog => NotesLanguage::En,
+            Self::GitLog(language) => language,
             _ => NotesLanguage::Ja,
         }
     }
@@ -344,7 +354,7 @@ pub fn changelog_format_with_style(text: &str, style: ChangelogStyle) -> Vec<Fin
             continue;
         };
         if let Some((version, _)) = current_version
-            && style.is_stamped()
+            && (style.is_stamped() || matches!(style, ChangelogStyle::GitLog(_)))
             && develop_core::changelog_title::parse_with_language(line, style.language())
                 .is_some_and(|item| {
                     item.stamp != develop_core::changelog_title::Stamp::Released(version)
@@ -359,6 +369,17 @@ pub fn changelog_format_with_style(text: &str, style: ChangelogStyle) -> Vec<Fin
         let parsed = match style {
             ChangelogStyle::Parenthesized => parse_changelog_item(line),
             ChangelogStyle::ParenthesizedEn => parse_english_dated_item(line),
+            ChangelogStyle::GitLog(language) => {
+                let dated = match language {
+                    NotesLanguage::Ja => parse_changelog_item(line),
+                    NotesLanguage::En => parse_english_dated_item(line),
+                };
+                dated.or_else(|error| {
+                    develop_core::changelog_title::parse_with_language(line, language)
+                        .map(|item| item.date.to_owned())
+                        .ok_or(error)
+                })
+            }
             ChangelogStyle::Stamped | ChangelogStyle::StampedEn => develop_core::changelog_title::parse_with_language(line, style.language())
                 .map(|item| item.date.to_owned())
                 .ok_or_else(|| match style {
@@ -619,6 +640,7 @@ pub fn check(input: &Input) -> Vec<RuleFinding> {
                         input.changelog_format,
                         input.changelog_stamp,
                         input.changelog_language,
+                        input.changelog_from_git_log,
                     ),
                 ),
             ),

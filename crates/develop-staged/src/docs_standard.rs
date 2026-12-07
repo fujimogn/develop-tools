@@ -32,6 +32,7 @@ pub fn inspect_changelog_with_git(
     let mut input = Input {
         repo: repo.github_name(),
         changelog_stamp: style.is_stamped(),
+        changelog_from_git_log: matches!(style, ChangelogStyle::GitLog(_)),
         changelog_format: style.format(),
         changelog_language: style.language(),
         ..Input::default()

@@ -81,6 +81,7 @@ pub struct VersionFiles {
     subsets: HashMap<String, HashSet<String>>,
     tag_prefix: TagPrefix,
     changelog_stamp: bool,
+    changelog_from_git_log: bool,
     changelog_format: ChangelogFormat,
     notes: Option<crate::release_notes::DeclaredNotes>,
 }
@@ -159,11 +160,21 @@ impl<'a> TagSource<'a> {
                     subsets: HashMap::new(),
                     tag_prefix: TagPrefix::default(),
                     changelog_stamp: false,
+                    changelog_from_git_log: false,
                     changelog_format: ChangelogFormat::Monthly,
                     notes: None,
                 })
             }
         }
+    }
+}
+
+pub(crate) fn read_git_log_changelog(root: &Path) -> Result<Option<String>, String> {
+    match std::fs::symlink_metadata(root.join(CHANGELOG)) {
+        Ok(metadata) if metadata.is_file() => read(root, CHANGELOG).map(Some),
+        Ok(_) => Err("git_log_changelog_invalid: CHANGELOG.md must be a regular file".into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("git_log_changelog_invalid: {error}")),
     }
 }
 
@@ -1115,6 +1126,7 @@ impl VersionFiles {
         })?;
         files.tag_prefix = declared.tag_prefix;
         files.changelog_stamp = declared.changelog_stamp;
+        files.changelog_from_git_log = declared.changelog_from_git_log;
         files.changelog_format = declared.changelog_format;
         files.notes = declared
             .release_notes
@@ -1266,6 +1278,7 @@ impl VersionFiles {
             subsets,
             tag_prefix: TagPrefix::default(),
             changelog_stamp: false,
+            changelog_from_git_log: false,
             changelog_format: ChangelogFormat::Monthly,
             notes: None,
         })
@@ -1323,8 +1336,9 @@ impl VersionFiles {
         root: &Path,
         next: Version,
         public_changelog: Option<PreparedPublicChangelog>,
+        git_log: Option<&crate::release_notes::PreparedGitLog>,
     ) -> Result<Vec<String>, String> {
-        self.write_changes(root, &[], next, public_changelog)
+        self.write_changes(root, &[], next, public_changelog, git_log)
     }
 
     pub fn write(&self, root: &Path, next: Version) -> Result<Vec<String>, String> {
@@ -1340,7 +1354,7 @@ impl VersionFiles {
         next: Version,
     ) -> Result<Vec<String>, String> {
         let public_changelog = self.prepare_public_changelog(root, next)?;
-        self.write_changes(root, dependent_locks, next, public_changelog)
+        self.write_changes(root, dependent_locks, next, public_changelog, None)
     }
 
     fn write_changes(
@@ -1349,9 +1363,13 @@ impl VersionFiles {
         dependent_locks: &[PathBuf],
         next: Version,
         public_changelog: Option<PreparedPublicChangelog>,
+        git_log: Option<&crate::release_notes::PreparedGitLog>,
     ) -> Result<Vec<String>, String> {
         if self.uses_public_changelog() != public_changelog.is_some() {
             return Err("public_changelog_invalid: Missing prepared CHANGELOG".to_owned());
+        }
+        if self.changelog_from_git_log != git_log.is_some() {
+            return Err("git_log_changelog_invalid: Missing prepared CHANGELOG".to_owned());
         }
         let names = &self.cargo_names;
         let mut changes = Vec::<(PathBuf, String)>::new();
@@ -1375,6 +1393,15 @@ impl VersionFiles {
                 );
             }
             changes.push((root.join(CHANGELOG), prepared.stamped));
+            written.push(CHANGELOG.to_owned());
+        } else if let Some(prepared) = git_log {
+            let path = root.join(CHANGELOG);
+            if read_git_log_changelog(root)? != prepared.original {
+                return Err(
+                    "git_log_changelog_changed: CHANGELOG changed after preparation".to_owned(),
+                );
+            }
+            changes.push((path, prepared.updated.clone()));
             written.push(CHANGELOG.to_owned());
         } else if self.changelog_stamp {
             let repo = crate::release_notes::remote_repo(root)?;

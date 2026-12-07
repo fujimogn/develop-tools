@@ -859,3 +859,38 @@ fn public_changelog_validates_the_index_and_rejects_reference_definitions() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("reference definition"), "{stderr}");
 }
+
+#[test]
+fn staged_git_log_release_keeps_old_stamps_and_checks_dates() {
+    let repo = repository();
+    fs::create_dir(repo.path().join(".config")).unwrap();
+    let manifest = repo.path().join(".config/develop-tools.json");
+    fs::write(
+        &manifest,
+        r#"{"release":{"changelog":"git-log","changelogStamp":false,"notes":{"mode":"changelog-section","language":"en"}}}"#,
+    )
+    .unwrap();
+    let content = "# Changelog\n> Older entries remain in git history.\n\n## 2026-12\n\n### 1.2.4 (2026-12-07)\n\n- **First (2026-12-07)**: Commit 1.\n- **Second (2026-12-07)**: Commit 2.\n\n### 1.2.3 (2026-12-06)\n\n- **Previous (2026-12-06/v1.2.3)**: Keep it.\n";
+    let changelog = repo.path().join("CHANGELOG.md");
+    fs::write(&changelog, content).unwrap();
+    git_ok(repo.path(), &["add", "."]);
+    // The index controls validation, even if the working copy does not opt in.
+    fs::write(&manifest, "{}").unwrap();
+    let output = run_checker(repo.path(), &[]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    fs::write(
+        &changelog,
+        content.replace("First (2026-12-07)", "First (2026-12-06)"),
+    )
+    .unwrap();
+    git_ok(repo.path(), &["add", "CHANGELOG.md"]);
+    let output = run_checker(repo.path(), &[]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("新しい日付から並べてください"));
+}

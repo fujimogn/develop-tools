@@ -136,6 +136,7 @@ fn changelog_style(
         declared.changelog_format,
         declared.changelog_stamp,
         declared.changelog_language(),
+        declared.changelog_from_git_log,
     ))
 }
 

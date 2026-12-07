@@ -1226,7 +1226,7 @@ fn tracked_passes_a_clean_repository() {
 }
 
 #[test]
-fn tracked_checks_adr_index_count_and_successor() {
+fn tracked_allows_missing_and_duplicate_adr_index_entries() {
     let dir = island_repo(None);
     let adr = "---\nstatus: superseded by ADR-0002\ndate: 2026-09-30\n---\n\n# ADR-0001: First\n\nChosen option: A\n- Good: A\n- Bad: B\n- Neutral: C\n";
     write(dir.path(), "docs/adr/0001-first.md", adr);
@@ -1238,7 +1238,7 @@ fn tracked_checks_adr_index_count_and_successor() {
     git(dir.path(), &["add", "."]);
     let out = run(dir.path(), &["--tracked"]);
     let err = stderr(&out);
-    assert!(err.contains("現在 2 回"), "{err}");
+    assert_eq!(out.status.code(), Some(1), "{err}");
     assert!(err.contains("後継 ADR-0002 が存在しません"), "{err}");
 
     write(
@@ -1247,18 +1247,13 @@ fn tracked_checks_adr_index_count_and_successor() {
         &adr.replace("superseded by ADR-0002", "accepted")
             .replace("ADR-0001", "ADR-0002"),
     );
-    write(
-        dir.path(),
-        "docs/adr/README.md",
-        "# ADR\n- [First](0001-first.md)\n- [Second](0002-second.md)\n",
-    );
     git(dir.path(), &["add", "."]);
     let out = run(dir.path(), &["--tracked"]);
     assert!(out.status.success(), "{}", stderr(&out));
 }
 
 #[test]
-fn changed_adr_index_and_successor_are_checked_in_staged_and_range() {
+fn staged_and_range_allow_duplicate_adr_index_entries_and_check_successors() {
     let dir = island_repo(None);
     let adr = "---\nstatus: superseded by ADR-0002\ndate: 2026-09-30\n---\n\n# ADR-0001: First\n\nChosen option: A\n- Good: A\n- Bad: B\n- Neutral: C\n";
     write(dir.path(), "docs/adr/0001-first.md", adr);
@@ -1284,11 +1279,11 @@ fn changed_adr_index_and_successor_are_checked_in_staged_and_range() {
     );
     git(dir.path(), &["add", "docs/adr/README.md"]);
     let staged = run(dir.path(), &["--staged"]);
-    assert!(stderr(&staged).contains("現在 2 回"), "{}", stderr(&staged));
+    assert!(staged.status.success(), "{}", stderr(&staged));
     git(dir.path(), &["commit", "-qm", "duplicate index"]);
     let duplicate = head(dir.path());
     let range = run(dir.path(), &["--range", &base, &duplicate]);
-    assert!(stderr(&range).contains("現在 2 回"), "{}", stderr(&range));
+    assert!(range.status.success(), "{}", stderr(&range));
 
     git(dir.path(), &["rm", "docs/adr/0002-second.md"]);
     let staged = run(dir.path(), &["--staged"]);
@@ -2850,4 +2845,40 @@ fn tracked_accepts_public_changelog_and_refuses_reference_definitions() {
     assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
     let message = stderr(&output);
     assert!(message.contains("reference definition"), "{message}");
+}
+
+#[test]
+fn tracked_accepts_git_log_release_items_on_the_same_date() {
+    let dir = island_repo(None);
+    write(
+        dir.path(),
+        ".config/develop-tools.json",
+        r#"{"release":{"changelog":"git-log","changelogStamp":false,"notes":{"mode":"changelog-section","language":"en"}}}"#,
+    );
+    write(
+        dir.path(),
+        "CHANGELOG.md",
+        "# Changelog\n\n> See git history for older changes.\n\n## 2026-12\n\n### 1.2.4 (2026-12-07)\n\n- **Add output (2026-12-07)**: `0123456789abcdef0123456789abcdef01234567`\n- **Keep order (2026-12-07)**: `89abcdef0123456789abcdef0123456789abcdef`\n",
+    );
+    git(dir.path(), &["add", "."]);
+    let out = run(dir.path(), &["--tracked"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+}
+
+#[test]
+fn tracked_git_log_release_preserves_existing_stamped_history() {
+    let dir = island_repo(None);
+    write(
+        dir.path(),
+        ".config/develop-tools.json",
+        r#"{"release":{"changelog":"git-log","changelogStamp":false}}"#,
+    );
+    write(
+        dir.path(),
+        "CHANGELOG.md",
+        "# Changelog\n\n> 古い分は git 履歴に任せる。\n\n## 2026-12\n\n### 1.2.4 (2026-12-07)\n\n- **新しい成果（2026-12-07）**: `0123456789abcdef0123456789abcdef01234567`\n\n### 1.2.3 (2026-12-06)\n\n- **公開済みの成果（2026-12-06/v1.2.3）**: 旧形式の項目。\n",
+    );
+    git(dir.path(), &["add", "."]);
+    let out = run(dir.path(), &["--tracked"]);
+    assert!(out.status.success(), "{}", stderr(&out));
 }

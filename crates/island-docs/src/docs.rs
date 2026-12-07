@@ -14,7 +14,7 @@ use crate::constants::{
     is_link_source, kebab_case,
 };
 use crate::links::{Resolution, resolve};
-use crate::markdown::{fence_mask, link_targets};
+use crate::markdown::link_targets;
 use crate::rules::{Rule, RuleFinding};
 
 pub fn check(input: &Input) -> Vec<RuleFinding> {
@@ -176,28 +176,6 @@ fn index_links<'a>(docs: &[(&'a str, &str)]) -> BTreeMap<String, BTreeSet<&'a st
     indexed
 }
 
-/// 索引の箇条書き・表の各行で、最初の link を掲載先として数える。
-/// 説明欄の後継 ADR への参照は掲載行を増やさない。
-pub(crate) fn index_entry_counts(index: &str, text: &str) -> BTreeMap<String, usize> {
-    let mut counts = BTreeMap::new();
-    let lines: Vec<_> = text.lines().collect();
-    for (line, fenced) in lines.iter().zip(fence_mask(&lines)) {
-        if fenced {
-            continue;
-        }
-        let line = line.trim_start();
-        if !(line.starts_with("- ") || line.starts_with("| ")) {
-            continue;
-        }
-        if let Some(link) = link_targets(line).into_iter().next()
-            && let Resolution::Local { path, .. } = resolve(index, &link.target)
-        {
-            *counts.entry(path).or_insert(0) += 1;
-        }
-    }
-    counts
-}
-
 /// 最初の非空行を返す。先頭が `---` なら次の `---` までを frontmatter として飛ばす。
 /// 閉じていない frontmatter は全体を飛ばすので None になる。
 pub fn first_content_line(text: &str) -> Option<&str> {
@@ -243,16 +221,6 @@ mod tests {
             .collect();
         assert_eq!(found.len(), REQUIRED_FILES.len() - 1);
         assert!(found.contains(&"CONTEXT.md".to_owned()));
-    }
-
-    #[test]
-    fn adr_index_entries_ignore_references_in_the_description() {
-        let counts = index_entry_counts(
-            "docs/adr/README.md",
-            "# ADR\n- [0001](0001-one.md) — 後継 [0002](0002-two.md)\n| [`0002-two.md`](./0002-two.md) | [0001](0001-one.md) |\n```md\n- [duplicate](0001-one.md)\n```\n",
-        );
-        assert_eq!(counts.get("docs/adr/0001-one.md"), Some(&1));
-        assert_eq!(counts.get("docs/adr/0002-two.md"), Some(&1));
     }
 
     #[test]

@@ -122,11 +122,17 @@ After pinning a CLI version that supports this format, set `release.changelogSta
 
 Write changes under Added, Changed, Deprecated, Removed, Fixed, or Security. Use inline Markdown links. Link reference definitions outside code fences are rejected. On release, the CLI moves the pending entries under a new `## [X.Y.Z] - YYYY-MM-DD` heading and leaves `[Unreleased]` empty. The date is taken in UTC at the start of the release. Both `changelog-additions` and `changelog-section` use the same version section, including when selected as an AI fallback. Use the regular release command for the first release; `--first-release-base` is reserved for monthly changelogs. The monthly formats continue to apply when `release.changelogFormat` is omitted.
 
+### Generate changelog entries from commit subjects
+
+Set `release.changelog` to `"git-log"` to make commit subjects the source of release entries. Use `release.changelogStamp: false` (or omit it), and leave `release.changelogFormat` unset. Candidates can then leave `CHANGELOG.md` alone. The `release` command gathers subjects from the preceding release tag to the commit being released and writes a dated subsection in the version commit. A repository without tags uses the full reachable history. Use a complete clone. Each subject becomes one item with its full commit ID and the UTC release date. Existing entries are kept, including previously stamped monthly entries. The generated subsection follows the existing monthly sort rules.
+
+`release-notes <tag>` and `release-notes render` against the prepared version commit read the generated subsection. The optional `release.notes` declaration still controls language and AI use for subsequent releases. With no declaration, notes use deterministic output. Leave the existing manifest unchanged to keep hand-written changelog behavior.
+
 ## Release notes
 
 `release.changelogStamp: true` と `release.notes` の `changelog-additions`（または AI の fallback に同じ抽出）を宣言し、tag がまだない月次 CHANGELOG の最初の Release は `release <bump> --first-release-base <完全なOID> [--no-ai]` を使います。基点は完全な commit OID（HEAD の祖先）か tree OID で指定します。全現存項目を初回に含める場合は、対象 repo で `git hash-object -w -t tree --stdin </dev/null` が返す空 tree OID を明示します。実行前に基点から HEAD への CHANGELOG 全文 diff と、月次節の全 `/⏳` 項目が同じ順・同じ内容で一致することを確かめます。基点の欠落・短縮・不一致、空本文では版 file、commit、tag を作りません。本文は版刻印済みの項目を注釈付き tag に入れ、初回は推論しません。初回専用の指定なので、既存 tag がある repo では拒否します。通常の前 tag がある Release と版の節を使う初回 Release は従来どおりです。
 
-`release-notes <vX.Y.Z> [--repo owner/name]` は前 tag から指定 tag までの月別追記を決定論で抽出します。宣言のうち終点 commit の `release.changelogStamp` だけを読み、LLM は使いません。旧刻印 `（…、vX.Y.Z で prod 反映）` の他版項目は非宣言 repo で除外します。宣言 repo は括弧内の新版だけを受けます。旧刻印と短い刻印が重なる曖昧な題は構造エラーになります。成功は本文を stdout に出して exit 0、tag・repo・履歴・宣言・抽出の不備は exit 1 です。
+`release-notes <vX.Y.Z> [--repo owner/name]` は前 tag から指定 tag までの月別追記を決定論で抽出します。月別追記の読み取りは終点 commit の刻印宣言に従い、LLM は使いません。旧刻印 `（…、vX.Y.Z で prod 反映）` の他版項目は非宣言 repo で除外します。宣言 repo は括弧内の新版だけを受けます。旧刻印と短い刻印が重なる曖昧な題は構造エラーになります。成功は本文を stdout に出して exit 0、tag・repo・履歴・宣言・抽出の不備は exit 1 です。
 
 ### 本文だけの生成
 
@@ -236,7 +242,8 @@ run-heavy-check が一つだけ消費する。resolver 自体は固定版の取�
 account root の EROFS/EACCES/EPERM による fallback は、安全性の確認後に別の安全な HOME だけで行う。
 `--executor-context=headless-sandbox` は明示された executor の HOME に独立枠を作り、
 account root が書込可能でも host 共通保護とは数えない。`GITHUB_ACTIONS=true` は取得せず raw code を返す。
-local の payload 75 は 1 に写し、未実行の取得失敗は 75、signal は 128+signal とする。
+local の payload 75 は 1 に写し、signal は 128+signal とする。状態を用意できないときは
+`warning: ...; running without a slot` を出して枠なしで実行し、継承した枠が不正な時だけ 75 を返す。
 
 stderr に `queued ticket=N`、待機中30秒ごとの `still waiting after Ns; head ticket=N`、
 `acquired after Ns`、`completed after Ns; exit=N`、または
@@ -247,7 +254,7 @@ heartbeat は外側の deadline を延長しない。
 caller はこの open description を計測専用にし、wrapper は nonblocking にして payload へ継承しない。
 `event` は `queued/acquired/completed/unavailable`、時間は `lockWaitMs/checkMs`、
 終了は `rawExit/rawSignal/result/executed`、範囲は `isolated/context` で表す。
-`context` は `host/ci/headless-sandbox/write-denial-fallback`。
+`context` は `host/ci/headless-sandbox/write-denial-fallback/state-unavailable`。
 正常な exit 130 を signal 2 と推定しない。argv・環境値・接続情報は出力しない。
 閉鎖・満杯・無効な計測 FD は best effort で捨て、検査の終了値と deadline を変えない。
 共通 JSONL ファイルは作らず、adapter の既存記録へ接続する。

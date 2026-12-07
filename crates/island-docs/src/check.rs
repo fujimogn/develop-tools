@@ -38,6 +38,7 @@ pub struct Input {
     pub repo: Option<String>,
     pub snapshot: Snapshot,
     pub changelog_stamp: bool,
+    pub changelog_from_git_log: bool,
     pub changelog_format: develop_tools_manifest::ChangelogFormat,
     pub changelog_language: develop_tools_manifest::NotesLanguage,
     /// prefixごとの固定基準commitへの包含証拠（full OIDまたは安全な診断）。
@@ -222,6 +223,7 @@ pub fn run(repo: &Repo, mut mode: Mode) -> Result<Outcome, String> {
             input.profile = Profile::from_name(declared.docs_profile.as_deref())
                 .map_err(|error| format!("{}: {error}", entry.path))?;
             input.changelog_stamp = declared.changelog_stamp;
+            input.changelog_from_git_log = declared.changelog_from_git_log;
             input.changelog_format = declared.changelog_format;
             input.changelog_language = declared.changelog_language();
         }

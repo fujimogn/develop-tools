@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.29] - 2026-12-07
+
+### Added
+
+- Allow repositories to generate CHANGELOG entries from commit subjects at release time with `release.changelog: "git-log"`.
+
+### Changed
+
+- Remove the requirement to list each ADR exactly once in `docs/adr/README.md`. ADR contents, successor references, and broken links are still checked.
+
 ## [0.6.28] - 2026-12-07
 
 ### Added

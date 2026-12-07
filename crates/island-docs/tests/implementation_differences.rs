@@ -230,6 +230,7 @@ fn escaped_fragments_match_html_anchors() {
 /// commit linkの構文はsnapshotだけで判定し、Git I/Oを必要としない。
 #[test]
 fn commit_link_syntax_is_checked_without_git_and_fenced_examples_are_ignored() {
+    use develop_core::develop_tools_manifest::NotesLanguage;
     use island_docs::records::{ChangelogStyle, FindingKind, changelog_format_with_style};
     let link = "[abcdef0](https://github.com/owner/repo/commit/abcdef0)";
     for style in [
@@ -239,6 +240,8 @@ fn commit_link_syntax_is_checked_without_git_and_fenced_examples_are_ignored() {
         ChangelogStyle::StampedEn,
         ChangelogStyle::Compact,
         ChangelogStyle::KeepAChangelog,
+        ChangelogStyle::GitLog(NotesLanguage::Ja),
+        ChangelogStyle::GitLog(NotesLanguage::En),
     ] {
         let document = |body: &str| match style {
             ChangelogStyle::KeepAChangelog => format!(
@@ -253,6 +256,8 @@ fn commit_link_syntax_is_checked_without_git_and_fenced_examples_are_ignored() {
             ChangelogStyle::StampedEn => "- **Result (2026-09-30/⏳)**: Summary.",
             ChangelogStyle::Compact => "- **成果** 2026-09-30 ⏳: 要約。",
             ChangelogStyle::KeepAChangelog => "- Fix the command.",
+            ChangelogStyle::GitLog(NotesLanguage::Ja) => "- **成果（2026-09-30/v1.2.3）**: 要約。",
+            ChangelogStyle::GitLog(NotesLanguage::En) => "- **Result (2026-09-30)**: Summary.",
         };
         for body in [
             format!("{item} {link} 後置"),

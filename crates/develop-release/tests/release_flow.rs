@@ -5057,3 +5057,140 @@ fn pushed_tag_rejects_a_non_tree_config_parent_in_its_commit() {
         "non-tree .config was accepted: {accepted:?}"
     );
 }
+
+#[test]
+fn git_log_release_without_stamps_writes_the_version_section_and_notes() {
+    let fixture = notes_fixture(None, None);
+    let root = fixture.path();
+    let changelog = "# Changelog\n\n> Older changes are in git history.\n\n## 2000-01\n\n### 1.2.3 (2000-01-01)\n\n- **Historical entry (2000-01-01/v1.2.3)**: Keep this entry.\n";
+    std::fs::write(root.join("CHANGELOG.md"), changelog).unwrap();
+    let path = root.join(".config/develop-tools.json");
+    let mut manifest: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    manifest["release"]["changelog"] = "git-log".into();
+    manifest["release"]["changelogStamp"] = false.into();
+    manifest["release"]["notes"] =
+        serde_json::json!({"mode": "changelog-additions", "language": "en"});
+    std::fs::write(path, serde_json::to_string_pretty(&manifest).unwrap()).unwrap();
+    git(root, &["add", "."]);
+    git(root, &["commit", "-qm", "Enable Git log release"]);
+    git(
+        root,
+        &["commit", "--allow-empty", "-qm", "Keep **literal** markup"],
+    );
+
+    let (output, _) = release_with(root, &["patch", "--no-ai"]);
+    let annotation = assert_annotated_v124(root, &output);
+    let updated = std::fs::read_to_string(root.join("CHANGELOG.md")).unwrap();
+    assert!(updated.contains("### 1.2.4 ("), "{updated}");
+    assert!(
+        updated.contains("**Keep \\*\\*literal\\*\\* markup ("),
+        "{updated}"
+    );
+    assert!(updated.contains("**Enable Git log release ("), "{updated}");
+    assert!(
+        updated.ends_with("## 2000-01\n\n### 1.2.3 (2000-01-01)\n\n- **Historical entry (2000-01-01/v1.2.3)**: Keep this entry.\n")
+    );
+    assert!(!updated.contains("**initial ("), "{updated}");
+    assert!(!updated.contains("**🔖 v1.2.4 ("), "{updated}");
+    assert!(!updated.contains("/⏳"), "{updated}");
+    let findings = island_docs::records::inspect_changelog_with_style(
+        updated.as_bytes(),
+        island_docs::records::ChangelogStyle::GitLog(NotesLanguage::En),
+    );
+    assert!(findings.is_empty(), "{findings:?}");
+    assert!(
+        annotation.contains("Keep \\*\\*literal\\*\\* markup"),
+        "{annotation}"
+    );
+    assert!(!annotation.contains("Historical entry"), "{annotation}");
+
+    let read_notes = |args: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_release-notes"));
+        develop_tools_core::strip_git_env(&mut command);
+        let output = command.current_dir(root).args(args).output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    assert_eq!(read_notes(&["v1.2.4"]), annotation.trim());
+    let end = git(root, &["rev-parse", "HEAD"]);
+    assert_eq!(
+        read_notes(&[
+            "render", "--from", "v1.2.3", "--to", &end, "--tag", "v1.2.4", "--no-ai"
+        ]),
+        annotation.trim()
+    );
+    let mut check = Command::new(env!("CARGO_BIN_EXE_check-release-version"));
+    develop_tools_core::strip_git_env(&mut check);
+    let output = check.current_dir(root).output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains("OK (v1.2.4)"));
+}
+
+#[test]
+fn git_log_first_release_creates_changelog_and_annotates_without_notes_config() {
+    let fixture = notes_fixture(None, None);
+    let root = fixture.path();
+    git(root, &["tag", "-d", "v1.2.3"]);
+    let path = root.join(".config/develop-tools.json");
+    let mut manifest: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    manifest["release"]["changelog"] = "git-log".into();
+    std::fs::write(path, serde_json::to_string_pretty(&manifest).unwrap()).unwrap();
+    git(root, &["rm", "CHANGELOG.md"]);
+    git(root, &["add", "."]);
+    git(root, &["commit", "-qm", "Set up release history"]);
+
+    let (output, _) = release_with(root, &["patch"]);
+    let annotation = assert_annotated_v124(root, &output);
+    assert!(annotation.contains("**initial（"), "{annotation}");
+    assert!(
+        annotation.contains("**Set up release history（"),
+        "{annotation}"
+    );
+    assert!(!annotation.contains("/compare/"), "{annotation}");
+    assert_eq!(
+        develop_release::release_notes::release_notes(root, "v1.2.4", None)
+            .unwrap()
+            .trim(),
+        annotation.trim(),
+    );
+    let changelog = std::fs::read_to_string(root.join("CHANGELOG.md")).unwrap();
+    assert!(changelog.starts_with("# Changelog\n\n>"), "{changelog}");
+    assert!(changelog.contains("### 1.2.4 ("), "{changelog}");
+}
+
+#[test]
+fn git_log_release_with_no_subjects_stops_before_writing() {
+    let fixture = notes_fixture(None, None);
+    let root = fixture.path();
+    let path = root.join(".config/develop-tools.json");
+    let mut manifest: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    manifest["release"]["changelog"] = "git-log".into();
+    std::fs::write(path, serde_json::to_string_pretty(&manifest).unwrap()).unwrap();
+    git(root, &["add", ".config/develop-tools.json"]);
+    git(root, &["commit", "-qm", "Configure Git log releases"]);
+    git(root, &["tag", "-d", "v1.2.3"]);
+    git(root, &["tag", "v1.2.3"]);
+    let before = git(root, &["rev-parse", "HEAD"]);
+    let main = git(root, &["rev-parse", "main"]);
+    let changelog = std::fs::read(root.join("CHANGELOG.md")).unwrap();
+
+    let (output, _) = release_with(root, &["patch"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("section_empty"));
+    assert_eq!(git(root, &["rev-parse", "HEAD"]), before);
+    assert_eq!(git(root, &["rev-parse", "main"]), main);
+    assert_eq!(git(root, &["tag", "--list"]), "v1.2.3");
+    assert_eq!(std::fs::read(root.join("CHANGELOG.md")).unwrap(), changelog);
+    assert!(git(root, &["status", "--porcelain"]).is_empty());
+}

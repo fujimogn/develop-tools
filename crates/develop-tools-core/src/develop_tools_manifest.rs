@@ -279,6 +279,7 @@ pub struct Declaration {
     pub preflight_workflow: Option<String>,
     pub release: Option<Value>,
     pub changelog_stamp: bool,
+    pub changelog_from_git_log: bool,
     pub changelog_format: ChangelogFormat,
     /// `release.notes` が無ければ `None`。
     pub release_notes: Option<ReleaseNotes>,
@@ -837,6 +838,25 @@ pub fn release_changelog_format(value: &Value) -> Result<ChangelogFormat, String
     }
 }
 
+/// Read the changelog source without loading unrelated settings from a fixed commit.
+pub fn release_changelog_from_git_log(value: &Value) -> Result<bool, String> {
+    let Some(release) = value.get("release") else {
+        return Ok(false);
+    };
+    match release.get("changelog") {
+        None => Ok(false),
+        Some(Value::String(source)) if source == "git-log" => {
+            if release.get("changelogStamp").and_then(Value::as_bool) == Some(true)
+                || release.get("changelogFormat").is_some()
+            {
+                return Err("release.changelog git-log cannot be combined with changelog stamping or changelogFormat".into());
+            }
+            Ok(true)
+        }
+        Some(_) => Err("release.changelog must be \"git-log\"".into()),
+    }
+}
+
 pub fn declaration(value: &Value) -> Result<Declaration, String> {
     let object = value.as_object().ok_or("JSON object が必要です")?;
     let integration_branch = optional_string(object, "integrationBranch")?;
@@ -859,6 +879,7 @@ pub fn declaration(value: &Value) -> Result<Declaration, String> {
     };
     let release_notes = release.as_ref().map(release_notes).transpose()?.flatten();
     let changelog_format = release_changelog_format(value)?;
+    let changelog_from_git_log = release_changelog_from_git_log(value)?;
     let preflight_workflow = match &release {
         Some(release) => optional_string(release.as_object().expect("object"), "preflightWorkflow")
             .map_err(|_| "不正な release.preflightWorkflow".to_owned())?,
@@ -937,6 +958,7 @@ pub fn declaration(value: &Value) -> Result<Declaration, String> {
         release,
         release_notes,
         changelog_stamp,
+        changelog_from_git_log,
         changelog_format,
         adr_contract,
         ci,

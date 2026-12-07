@@ -12,7 +12,6 @@ use std::fmt;
 
 use crate::check::Input;
 use crate::constants::{ADR_DIR, ADR_NON_RECORD_FILES, ADR_STATUSES, ADR_SUPERSEDED_PREFIX};
-use crate::docs::index_entry_counts;
 use crate::rules::{Rule, RuleFinding};
 
 /// ADR 文書が標準構造を満たさない理由（最初に見つかった 1 つ）。
@@ -222,18 +221,8 @@ fn has_placeholder(text: &str) -> bool {
 }
 
 /// `docs/adr/` 直下の ADR 本体を検査する: file 名、文書の構造、番号の重複。
-///
-/// 掲載回数は `docs/adr/README.md` の索引行で数え、一般文書の索引到達性は [`crate::docs`] が見る。
 pub fn check(input: &Input) -> Vec<RuleFinding> {
     let prefix = format!("{ADR_DIR}/");
-    let index_path = format!("{prefix}README.md");
-    let index_counts = input
-        .snapshot
-        .markdown()
-        .find_map(|(path, text)| (path == index_path).then_some(text))
-        .and_then(Result::ok)
-        .map(|text| index_entry_counts(&index_path, text))
-        .unwrap_or_default();
     let mut findings = Vec::new();
     let mut numbers: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     let mut successors = Vec::new();
@@ -253,17 +242,6 @@ pub fn check(input: &Input) -> Vec<RuleFinding> {
             continue;
         };
         numbers.entry(number).or_default().push(path);
-        let count = index_counts.get(path).copied().unwrap_or(0);
-        if count != 1 {
-            findings.push(
-                RuleFinding::new(
-                    Rule::Adr,
-                    path,
-                    format!("{index_path} の索引にちょうど 1 回載せてください（現在 {count} 回）"),
-                )
-                .related([index_path.as_str()]),
-            );
-        }
         let Ok(text) = text else { continue };
         if let Some(problem) = document_problem(text, number) {
             findings.push(RuleFinding::new(Rule::Adr, path, problem.to_string()));
@@ -404,36 +382,11 @@ mod tests {
     }
 
     #[test]
-    fn adr_index_requires_exactly_one_link_and_successor_to_exist() {
+    fn adr_successor_must_exist() {
         let mut input = Input::default();
-        input
-            .snapshot
-            .add_markdown("docs/adr/0001-first.md", VALID.as_bytes().to_vec());
         input.snapshot.add_markdown(
             "docs/adr/0002-second.md",
             VALID.replace("ADR-0001", "ADR-0002").as_bytes().to_vec(),
-        );
-        input.snapshot.add_markdown(
-            "docs/adr/README.md",
-            b"# ADR\n- [one](0001-first.md)\n- [again](0001-first.md#x)\n".to_vec(),
-        );
-        let found: Vec<_> = check(&input).into_iter().map(|f| f.to_string()).collect();
-        assert!(
-            found
-                .iter()
-                .any(|f| f.contains("0001-first.md") && f.contains("2 回")),
-            "{found:?}"
-        );
-        assert!(
-            found
-                .iter()
-                .any(|f| f.contains("0002-second.md") && f.contains("0 回")),
-            "{found:?}"
-        );
-
-        input.snapshot.add_markdown(
-            "docs/adr/README.md",
-            b"# ADR\n- [one](0001-first.md)\n- [two](0002-second.md)\n".to_vec(),
         );
         input.snapshot.add_markdown(
             "docs/adr/0001-first.md",

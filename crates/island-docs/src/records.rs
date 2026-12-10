@@ -53,6 +53,14 @@ fn item_body_bytes(lines: &[&str], start: usize, end: usize) -> usize {
 }
 
 pub fn inspect_todo(content: &[u8]) -> Vec<Finding> {
+    inspect_todo_with_layout_kind(content, FindingKind::Error)
+}
+
+pub fn inspect_staged_todo(content: &[u8]) -> Vec<Finding> {
+    inspect_todo_with_layout_kind(content, FindingKind::Warning)
+}
+
+fn inspect_todo_with_layout_kind(content: &[u8], layout_kind: FindingKind) -> Vec<Finding> {
     let Ok(text) = str::from_utf8(content) else {
         return vec![finding(
             FindingKind::Error,
@@ -64,7 +72,7 @@ pub fn inspect_todo(content: &[u8]) -> Vec<Finding> {
     let mut findings = Vec::new();
     if content.len() > TODO_MAX_BYTES {
         findings.push(finding(
-            FindingKind::Error,
+            layout_kind,
             None,
             format!(
                 "TODO.md が上限 {TODO_MAX_BYTES} bytes を超えています: {} bytes",
@@ -72,11 +80,14 @@ pub fn inspect_todo(content: &[u8]) -> Vec<Finding> {
             ),
         ));
     }
-    findings.extend(todo_format(text));
+    findings.extend(todo_format(text).into_iter().map(|mut finding| {
+        finding.kind = layout_kind;
+        finding
+    }));
     findings.extend(
         todo_headings(text)
             .into_iter()
-            .map(|(line, message)| finding(FindingKind::Error, Some(line), message)),
+            .map(|(line, message)| finding(layout_kind, Some(line), message)),
     );
     findings.sort_by_key(|finding| finding.line);
     findings
@@ -170,6 +181,18 @@ pub fn inspect_changelog(content: &[u8]) -> Vec<Finding> {
 }
 
 pub fn inspect_changelog_with_style(content: &[u8], style: ChangelogStyle) -> Vec<Finding> {
+    inspect_changelog_with_layout_kind(content, style, FindingKind::Error)
+}
+
+pub fn inspect_staged_changelog(content: &[u8], style: ChangelogStyle) -> Vec<Finding> {
+    inspect_changelog_with_layout_kind(content, style, FindingKind::Warning)
+}
+
+fn inspect_changelog_with_layout_kind(
+    content: &[u8],
+    style: ChangelogStyle,
+    layout_kind: FindingKind,
+) -> Vec<Finding> {
     let Ok(text) = str::from_utf8(content) else {
         return vec![finding(
             FindingKind::Error,
@@ -190,10 +213,10 @@ pub fn inspect_changelog_with_style(content: &[u8], style: ChangelogStyle) -> Ve
                 content.len()
             ),
         };
-        findings.push(finding(FindingKind::Error, None, message));
+        findings.push(finding(layout_kind, None, message));
     }
 
-    findings.extend(changelog_format_with_style(text, style));
+    findings.extend(changelog_format_with_layout_kind(text, style, layout_kind));
     findings
 }
 
@@ -246,6 +269,14 @@ pub fn changelog_commit_links(
 }
 
 pub fn changelog_format_with_style(text: &str, style: ChangelogStyle) -> Vec<Finding> {
+    changelog_format_with_layout_kind(text, style, FindingKind::Error)
+}
+
+fn changelog_format_with_layout_kind(
+    text: &str,
+    style: ChangelogStyle,
+    layout_kind: FindingKind,
+) -> Vec<Finding> {
     let mut findings = Vec::new();
     let lines = text.split('\n').collect::<Vec<_>>();
     if !lines
@@ -253,7 +284,7 @@ pub fn changelog_format_with_style(text: &str, style: ChangelogStyle) -> Vec<Fin
         .is_some_and(|line| line.trim_end_matches('\r').starts_with("# Changelog"))
     {
         findings.push(finding(
-            FindingKind::Error,
+            layout_kind,
             Some(1),
             "CHANGELOG.md の1行目は # Changelog で始めてください",
         ));
@@ -281,14 +312,14 @@ pub fn changelog_format_with_style(text: &str, style: ChangelogStyle) -> Vec<Fin
         });
         if !has_history_note {
             findings.push(finding(
-                FindingKind::Error,
+                layout_kind,
                 Some(index + 1),
                 "最初の月見出しより前に、古い分を git 履歴に任せる注記が必要です",
             ));
         }
     } else {
         findings.push(finding(
-            FindingKind::Error,
+            layout_kind,
             None,
             "CHANGELOG.md に ## YYYY-MM の月見出しがありません",
         ));
@@ -323,7 +354,7 @@ pub fn changelog_format_with_style(text: &str, style: ChangelogStyle) -> Vec<Fin
                     if let Some(previous) = previous_month.as_deref() {
                         if previous < month.as_str() {
                             findings.push(finding(
-                                FindingKind::Error,
+                                layout_kind,
                                 Some(line_number),
                                 "CHANGELOG.md の月見出しは新しい月から並べてください",
                             ));
@@ -334,7 +365,7 @@ pub fn changelog_format_with_style(text: &str, style: ChangelogStyle) -> Vec<Fin
                     previous_date = None;
                 }
                 None => findings.push(finding(
-                    FindingKind::Error,
+                    layout_kind,
                     Some(line_number),
                     "CHANGELOG.md の見出しは ## YYYY-MM だけにしてください",
                 )),
@@ -347,7 +378,7 @@ pub fn changelog_format_with_style(text: &str, style: ChangelogStyle) -> Vec<Fin
         item_indices.push(index);
         let Some(month) = current_month.as_deref() else {
             findings.push(finding(
-                FindingKind::Error,
+                layout_kind,
                 Some(line_number),
                 "CHANGELOG.md の成果項目は月見出しの下に置いてください",
             ));
@@ -401,14 +432,19 @@ pub fn changelog_format_with_style(text: &str, style: ChangelogStyle) -> Vec<Fin
                         .then(|| format!("成果項目の日付の年月が見出し {month} と一致しません"))
                 };
                 if let Some(message) = invalid_date {
-                    findings.push(finding(FindingKind::Error, Some(line_number), message));
+                    let kind = if current_version.is_some() || style.is_stamped() {
+                        FindingKind::Error
+                    } else {
+                        layout_kind
+                    };
+                    findings.push(finding(kind, Some(line_number), message));
                 } else {
                     if previous_date
                         .as_deref()
                         .is_some_and(|previous| previous < date.as_str())
                     {
                         findings.push(finding(
-                            FindingKind::Error,
+                            layout_kind,
                             Some(line_number),
                             "成果項目は月内で新しい日付から並べてください",
                         ));
@@ -416,7 +452,14 @@ pub fn changelog_format_with_style(text: &str, style: ChangelogStyle) -> Vec<Fin
                     previous_date = Some(date);
                 }
             }
-            Err(message) => findings.push(finding(FindingKind::Error, Some(line_number), message)),
+            Err(message) => {
+                let kind = if style.is_stamped() {
+                    FindingKind::Error
+                } else {
+                    layout_kind
+                };
+                findings.push(finding(kind, Some(line_number), message));
+            }
         }
     }
 
@@ -624,17 +667,85 @@ pub fn todo_layout(text: &str) -> Vec<(usize, &'static str)> {
     problems
 }
 
+/// Release URL と commit link の照合。体裁の検査と独立に pre-commit と出荷で使う。
+pub fn changelog_reference_findings(input: &Input, text: &str) -> Vec<RuleFinding> {
+    let mut findings = Vec::new();
+    let path = CHANGELOG_PATH;
+    if input.changelog_stamp && input.changelog_format == ChangelogFormat::Monthly {
+        let lines: Vec<&str> = text.lines().collect();
+        let fenced = fence_mask(&lines);
+        for (index, line) in lines.into_iter().enumerate() {
+            if fenced[index] {
+                continue;
+            }
+            let Some(parsed) =
+                develop_core::changelog_title::parse_with_language(line, input.changelog_language)
+            else {
+                continue;
+            };
+            let Some(url) = parsed.release_url else {
+                continue;
+            };
+            let linked_repo = url
+                .strip_prefix("https://github.com/")
+                .and_then(|path| path.split_once("/releases/tag/").map(|(repo, _)| repo));
+            if !matches!((input.repo.as_deref(), linked_repo), (Some(origin), Some(linked)) if origin.eq_ignore_ascii_case(linked))
+            {
+                findings.push(
+                    RuleFinding::new(
+                        Rule::Changelog,
+                        path,
+                        "Release URL の宛先が origin の GitHub repo と一致しません",
+                    )
+                    .at(index + 1),
+                );
+            }
+        }
+    }
+    for (line, link) in changelog_commit_links(text) {
+        let Ok(link) = link else { continue };
+        let linked_repo = format!("{}/{}", link.owner, link.repo);
+        let problem = if !input
+            .repo
+            .as_deref()
+            .is_some_and(|origin| origin.eq_ignore_ascii_case(&linked_repo))
+        {
+            Some("commit link の宛先が origin の GitHub repo と一致しません".to_owned())
+        } else {
+            match input.changelog_commits.get(link.sha) {
+                Some(Ok(_)) => None,
+                Some(Err(problem)) => Some(problem.clone()),
+                None => Some("commit link の Git 証拠がありません".to_owned()),
+            }
+        };
+        if let Some(problem) = problem {
+            findings.push(RuleFinding::new(Rule::Changelog, path, problem).at(line));
+        }
+    }
+    findings
+}
+
 /// repo 直下の TODO.md / CHANGELOG.md の形式を検査する（容量上限は [`crate::check`] が表で見る）。
 /// CHANGELOG 項目の warning は pre-commit（`check-staged-docs`）で表示する。
 pub fn check(input: &Input) -> Vec<RuleFinding> {
+    diagnostics(input, FindingKind::Error)
+        .into_iter()
+        .map(|(_, finding)| finding)
+        .collect()
+}
+
+pub(crate) fn diagnostics(
+    input: &Input,
+    layout_kind: FindingKind,
+) -> Vec<(FindingKind, RuleFinding)> {
     let mut findings = Vec::new();
     for (path, text) in input.snapshot.markdown() {
         let Ok(text) = text else { continue };
-        let (rule, errors) = match path {
+        let (rule, format_findings) = match path {
             TODO_PATH => (Rule::Todo, todo_format(text)),
             CHANGELOG_PATH => (
                 Rule::Changelog,
-                changelog_format_with_style(
+                changelog_format_with_layout_kind(
                     text,
                     ChangelogStyle::from_format(
                         input.changelog_format,
@@ -642,14 +753,20 @@ pub fn check(input: &Input) -> Vec<RuleFinding> {
                         input.changelog_language,
                         input.changelog_from_git_log,
                     ),
+                    layout_kind,
                 ),
             ),
             _ => continue,
         };
-        for finding in errors
-            .into_iter()
-            .filter(|finding| finding.kind == FindingKind::Error)
-        {
+        for finding in format_findings {
+            if layout_kind == FindingKind::Error && finding.kind == FindingKind::Warning {
+                continue;
+            }
+            let kind = if rule == Rule::Todo {
+                layout_kind
+            } else {
+                finding.kind
+            };
             let mut found = RuleFinding::new(rule, path, finding.message);
             if rule == Rule::Changelog {
                 found = found.related([
@@ -657,72 +774,29 @@ pub fn check(input: &Input) -> Vec<RuleFinding> {
                     develop_core::develop_tools_manifest::LEGACY_PATH,
                 ]);
             }
-            findings.push(match finding.line {
+            let found = match finding.line {
                 Some(line) => found.at(line),
                 None => found,
-            });
+            };
+            findings.push((kind, found));
         }
         if rule == Rule::Changelog {
-            if input.changelog_stamp && input.changelog_format == ChangelogFormat::Monthly {
-                let lines: Vec<&str> = text.lines().collect();
-                let fenced = fence_mask(&lines);
-                for (index, line) in lines.into_iter().enumerate() {
-                    if fenced[index] {
-                        continue;
-                    }
-                    let Some(parsed) = develop_core::changelog_title::parse_with_language(
-                        line,
-                        input.changelog_language,
-                    ) else {
-                        continue;
-                    };
-                    let Some(url) = parsed.release_url else {
-                        continue;
-                    };
-                    let linked_repo = url
-                        .strip_prefix("https://github.com/")
-                        .and_then(|path| path.split_once("/releases/tag/").map(|(repo, _)| repo));
-                    if !matches!((input.repo.as_deref(), linked_repo), (Some(origin), Some(linked)) if origin.eq_ignore_ascii_case(linked))
-                    {
-                        findings.push(
-                            RuleFinding::new(
-                                Rule::Changelog,
-                                path,
-                                "Release URL の宛先が origin の GitHub repo と一致しません",
-                            )
-                            .at(index + 1),
-                        );
-                    }
-                }
-            }
-            for (line, link) in changelog_commit_links(text) {
-                let Ok(link) = link else { continue };
-                let linked_repo = format!("{}/{}", link.owner, link.repo);
-                let problem = if !input
-                    .repo
-                    .as_deref()
-                    .is_some_and(|origin| origin.eq_ignore_ascii_case(&linked_repo))
-                {
-                    Some("commit link の宛先が origin の GitHub repo と一致しません".to_owned())
-                } else {
-                    match input.changelog_commits.get(link.sha) {
-                        Some(Ok(_)) => None,
-                        Some(Err(problem)) => Some(problem.clone()),
-                        None => Some("commit link の Git 証拠がありません".to_owned()),
-                    }
-                };
-                if let Some(problem) = problem {
-                    findings.push(RuleFinding::new(Rule::Changelog, path, problem).at(line));
-                }
-            }
+            findings.extend(
+                changelog_reference_findings(input, text)
+                    .into_iter()
+                    .map(|finding| (FindingKind::Error, finding)),
+            );
         }
         if rule == Rule::Todo {
             for (line, message) in todo_layout(text) {
-                findings.push(RuleFinding::new(Rule::TodoLayout, path, message).at(line));
+                findings.push((
+                    layout_kind,
+                    RuleFinding::new(Rule::TodoLayout, path, message).at(line),
+                ));
             }
         }
     }
-    findings.sort_by_key(|finding| (finding.path.clone(), finding.line));
+    findings.sort_by(|(_, a), (_, b)| (&a.path, a.line).cmp(&(&b.path, b.line)));
     findings
 }
 

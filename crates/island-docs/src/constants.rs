@@ -799,10 +799,6 @@ pub const RETIRED_HISTORICAL: &[SourceExclusion] = &[
         scope: RepoScope::All,
         prefix: "docs/reviews/",
     },
-    SourceExclusion {
-        scope: RepoScope::All,
-        prefix: "docs/superpowers/plans/",
-    },
 ];
 
 /// Bun 実行例も退役語と同じ履歴記録を除く。追加分は、script 名が将来の package.json と
@@ -811,10 +807,6 @@ pub const SCRIPT_REFERENCE_HISTORICAL_EXTRA: &[SourceExclusion] = &[
     SourceExclusion {
         scope: RepoScope::All,
         prefix: "docs/review/",
-    },
-    SourceExclusion {
-        scope: RepoScope::All,
-        prefix: "docs/superpowers/specs/",
     },
     SourceExclusion {
         scope: RepoScope::All,

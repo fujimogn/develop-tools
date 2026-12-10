@@ -9,13 +9,14 @@ use develop_core::{develop_tools_manifest, managed_block};
 use regex::Regex;
 
 use crate::constants::{
-    ISLAND_BLOCK_PATH, MARKDOWN_EXTENSION, RETIRED_REGISTRY_PATH, SCOPE_COPY_PATH,
+    CHANGELOG_PATH, ISLAND_BLOCK_PATH, MARKDOWN_EXTENSION, RETIRED_REGISTRY_PATH, SCOPE_COPY_PATH,
     SCOPE_COPY_PATH_DOT_CONFIG, SCRIPT_REFERENCE_CONTEXT_EXCLUSIONS,
-    SCRIPT_REFERENCE_HISTORICAL_EXTRA, ScopeTable, allows_host_path_links, byte_limits_for,
-    is_link_source, is_retired_historical, matches_prefix,
+    SCRIPT_REFERENCE_HISTORICAL_EXTRA, ScopeTable, TODO_PATH, allows_host_path_links,
+    byte_limits_for, is_link_source, is_retired_historical, matches_prefix,
 };
 use crate::git::{Entry, Repo};
 use crate::links::{self, BrokenLink, Snapshot};
+use crate::records::FindingKind;
 use crate::rules::{Profile, Rule, RuleFinding};
 use crate::{adr, docs, emoji, openspec, records, retired};
 
@@ -107,6 +108,7 @@ impl fmt::Display for Finding {
 #[derive(Debug, Default)]
 pub struct Outcome {
     pub findings: Vec<Finding>,
+    pub warnings: Vec<Finding>,
     pub checked: usize,
 }
 
@@ -269,7 +271,12 @@ pub fn run(repo: &Repo, mut mode: Mode) -> Result<Outcome, String> {
                 .collect(),
         };
     }
-    Ok(evaluate(&input))
+    let record_layout_kind = if mode == Mode::Staged {
+        FindingKind::Warning
+    } else {
+        FindingKind::Error
+    };
+    Ok(evaluate_with_record_layout_kind(&input, record_layout_kind))
 }
 
 /// 容量上限と比べる byte 数。対応する BEGIN / END で囲まれた管理区画を除く。
@@ -285,10 +292,15 @@ pub fn limited_bytes(path: &str, bytes: &[u8]) -> usize {
 
 /// 入力を検査する。
 pub fn evaluate(input: &Input) -> Outcome {
+    evaluate_with_record_layout_kind(input, FindingKind::Error)
+}
+
+fn evaluate_with_record_layout_kind(input: &Input, record_layout_kind: FindingKind) -> Outcome {
     let repo = input.repo.as_deref();
     let touched = |path: &str| input.changed.as_ref().is_none_or(|c| touches(c, path));
 
     let mut findings = Vec::new();
+    let mut warnings = Vec::new();
     let mut sources = Vec::new();
     for (path, text) in input.snapshot.markdown() {
         if !is_link_source(repo, path) {
@@ -319,7 +331,14 @@ pub fn evaluate(input: &Input) -> Outcome {
             continue;
         };
         if *bytes > limit.max_bytes && touched(limit.path) {
-            findings.push(Finding::OverLimit {
+            let target = if record_layout_kind == FindingKind::Warning
+                && matches!(limit.path, TODO_PATH | CHANGELOG_PATH)
+            {
+                &mut warnings
+            } else {
+                &mut findings
+            };
+            target.push(Finding::OverLimit {
                 path: limit.path.to_owned(),
                 bytes: *bytes,
                 max_bytes: limit.max_bytes,
@@ -327,22 +346,36 @@ pub fn evaluate(input: &Input) -> Outcome {
         }
     }
 
-    let rules = [
-        docs::check,
-        adr::check,
-        openspec::check,
-        records::check,
-        emoji::check,
-        retired::check,
-    ];
-    for finding in rules.iter().flat_map(|rule| rule(input)) {
+    let as_error = |finding| (FindingKind::Error, finding);
+    let before_records: [fn(&Input) -> Vec<RuleFinding>; 3] =
+        [docs::check, adr::check, openspec::check];
+    let after_records: [fn(&Input) -> Vec<RuleFinding>; 2] = [emoji::check, retired::check];
+    let diagnostics = before_records
+        .into_iter()
+        .flat_map(|rule| rule(input))
+        .map(as_error)
+        .chain(records::diagnostics(input, record_layout_kind))
+        .chain(
+            after_records
+                .into_iter()
+                .flat_map(|rule| rule(input))
+                .map(as_error),
+        );
+    for (kind, finding) in diagnostics {
         let relevant = touched(&finding.path) || finding.related.iter().any(|p| touched(p));
         if relevant && input.profile.includes(finding.rule) {
-            findings.push(Finding::Rule(finding));
+            match kind {
+                FindingKind::Error => findings.push(Finding::Rule(finding)),
+                FindingKind::Warning => warnings.push(Finding::Rule(finding)),
+            }
         }
     }
     findings.extend(resident_annotation_findings(input));
-    Outcome { findings, checked }
+    Outcome {
+        findings,
+        warnings,
+        checked,
+    }
 }
 
 /// 起動計測と同じ profile 表と import 行の抽出を使い、index 内の import をたどる。

@@ -154,10 +154,11 @@ pub fn run(
                 report.as_mut(),
                 ci,
                 headless,
+                None,
             );
         }
-        // A valid nested capability remains in its existing supervised group.
-        if std::env::var_os(inherited::SLOT_FD_ENV).is_some() && !ci {
+        // Reuse the existing supervised group only after proving ownership.
+        if !ci && let Some(reentry) = verified_reentry(source, hooks, headless)? {
             return worker(
                 &command_args,
                 source,
@@ -168,6 +169,7 @@ pub fn run(
                 None,
                 ci,
                 headless,
+                Some(reentry),
             );
         }
         let _signals = Supervision::install()?;
@@ -289,6 +291,59 @@ fn unavailable(
     );
 }
 
+struct Reentry {
+    slot: InheritedSlot,
+    admission: Admission,
+    context: &'static str,
+}
+
+fn verified_reentry(
+    source: &impl AccountSource,
+    hooks: &impl FilesystemHooks,
+    headless: bool,
+) -> io::Result<Option<Reentry>> {
+    if std::env::var_os(inherited::SLOT_FD_ENV).is_none() {
+        return Ok(None);
+    }
+    let prepared = if headless {
+        state::prepare_headless(source, hooks)
+    } else {
+        state::prepare(source, &StateLayout::default(), hooks)
+    };
+    let Ok(mut state) = prepared else {
+        // The worker reports state-unavailable and runs the payload if it
+        // cannot prepare a safe state either.
+        return Ok(None);
+    };
+    let context = match state.scope() {
+        Scope::Host => "host",
+        Scope::HeadlessSandbox => "headless-sandbox",
+        Scope::Isolated { .. } => "write-denial-fallback",
+    };
+    let admission = if context == "host" {
+        Admission::load(source).map_err(rejected_inheritance)?
+    } else {
+        Admission::default()
+    };
+    state
+        .configure_slots(admission.slots, hooks)
+        .map_err(rejected_inheritance)?;
+    let slot = InheritedSlot::from_environment(&state).map_err(|error| match error {
+        state::StateError::Io { error, .. } => rejected_inheritance(error),
+        error => rejected_inheritance(error),
+    })?;
+    Ok(slot.map(|slot| Reentry {
+        slot,
+        admission,
+        context,
+    }))
+}
+
+fn rejected_inheritance(reason: impl std::fmt::Display) -> io::Error {
+    eprintln!("run-heavy-check: rejected inherited slot: {reason}");
+    io::Error::other("inherited heavy-check slot rejected")
+}
+
 #[allow(clippy::too_many_arguments)]
 fn worker(
     args: &[OsString],
@@ -300,11 +355,12 @@ fn worker(
     mut report: Option<&mut UnixStream>,
     ci: bool,
     headless: bool,
+    reentry: Option<Reentry>,
 ) -> io::Result<i32> {
     let start = clock.now();
-    let mut slot = None;
     let mut inherited = None;
     let mut isolated = headless;
+    let mut admission = Admission::default();
     let mut context = if ci {
         "ci"
     } else if headless {
@@ -312,7 +368,15 @@ fn worker(
     } else {
         "host"
     };
-    let state = if ci {
+    let reused = reentry.is_some();
+    let state = if let Some(reentry) = reentry {
+        eprintln!("run-heavy-check: reused inherited slot");
+        context = reentry.context;
+        isolated = context != "host";
+        admission = reentry.admission;
+        inherited = Some(reentry.slot);
+        None
+    } else if ci {
         None
     } else {
         let prepared = if headless {
@@ -322,30 +386,34 @@ fn worker(
         };
         match prepared {
             Ok(state) => Some(state),
-            Err(error) if std::env::var_os(inherited::SLOT_FD_ENV).is_none() => {
+            Err(error) => {
                 eprintln!("run-heavy-check: warning: {error}; running without a slot");
                 context = "state-unavailable";
                 None
             }
-            Err(error) => return Err(io::Error::other(error)),
         }
     };
     if let Some(mut state) = state {
+        // A state that became usable after the supervisor checked it still
+        // must not enqueue a caller that requested inherited admission.
+        if std::env::var_os(inherited::SLOT_FD_ENV).is_some() {
+            return Err(rejected_inheritance(
+                "descriptor was not verified against this state",
+            ));
+        }
         if let Scope::Isolated { account_errno } = state.scope() {
             eprintln!("account state write denied (errno {account_errno}); using isolated HOME");
             isolated = true;
             context = "write-denial-fallback";
         }
-        let admission = if isolated {
-            Admission::default()
-        } else {
-            Admission::load(source).inspect_err(|error| eprintln!("heavy-check policy: {error}"))?
-        };
+        if !isolated {
+            admission = Admission::load(source)
+                .inspect_err(|error| eprintln!("heavy-check policy: {error}"))?;
+        }
         state
             .configure_slots(admission.slots, hooks)
             .map_err(io::Error::other)?;
-        inherited = InheritedSlot::from_environment(&state).map_err(io::Error::other)?;
-        if inherited.is_none() {
+        let slot = {
             let mut ticket = Ticket::register(state).map_err(io::Error::other)?;
             eprintln!("queued ticket={}", ticket.number());
             events.emit(json!({"event":"queued", "ticket":ticket.number(), "executed":false, "isolated":isolated, "context":context, "lockWaitMs":0, "checkMs":0}));
@@ -361,8 +429,7 @@ fn worker(
                         let load1 = hooks.load1().ok();
                         events::record_wait(ticket.state(), wait, load1);
                     }
-                    slot = Some(acquired);
-                    break;
+                    break acquired;
                 }
                 if clock.now() >= heartbeat {
                     let head = ticket
@@ -377,8 +444,8 @@ fn worker(
                 }
                 clock.sleep(queue::RETRY_INTERVAL);
             }
-        }
-        if let (Some(sender), Some(slot)) = (&sender, &slot) {
+        };
+        if let Some(sender) = &sender {
             sender.send(slot.file())?;
         }
     }
@@ -388,13 +455,24 @@ fn worker(
     let wait = acquired.saturating_sub(start).as_millis();
     if ci || inherited.is_some() {
         eprintln!("acquired after {}s", wait / 1000);
-        events.emit(json!({"event":"acquired", "lockWaitMs":wait, "checkMs":0, "executed":false, "isolated":isolated, "context":context}));
+        events.emit(json!({"event":"acquired", "reused":reused, "lockWaitMs":wait, "checkMs":0, "executed":false, "isolated":isolated, "context":context}));
     }
     let mut command = Command::new(&args[0]);
     command
         .args(&args[1..])
         .env_remove(RESULT_FD_ENV)
-        .env_remove(events::EVENT_FD_ENV);
+        .env_remove(events::EVENT_FD_ENV)
+        .env_remove(inherited::SLOT_FD_ENV);
+    if !ci {
+        for (key, value) in [
+            ("CARGO_BUILD_JOBS", admission.cargo_build_jobs),
+            ("NEXTEST_TEST_THREADS", admission.nextest_test_threads),
+        ] {
+            if std::env::var_os(key).is_none() {
+                command.env(key, value.to_string());
+            }
+        }
+    }
     if let Some(inherited) = &inherited {
         inherited.configure_payload(&mut command);
     }

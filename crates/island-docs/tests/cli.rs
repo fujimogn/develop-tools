@@ -738,6 +738,42 @@ fn historical_and_external_examples_do_not_hide_local_missing_scripts() {
 }
 
 #[test]
+fn legacy_superpowers_paths_are_checked() {
+    let dir = island_repo(None);
+    write(dir.path(), "package.json", r#"{"scripts":{}}"#);
+    write(
+        dir.path(),
+        "docs/agents/retired-identifiers.json",
+        r#"[{"identifier":"/old-skill","retiredOn":"2026-08-11","reason":"改名した"}]"#,
+    );
+    let paths = [
+        "docs/superpowers/plans/check.md",
+        "docs/superpowers/specs/check.md",
+    ];
+    for path in paths {
+        write(
+            dir.path(),
+            path,
+            "# Check\n/old-skill を呼ぶ。\n`bun run missing_superpowers_script`\n",
+        );
+    }
+    git(dir.path(), &["add", "."]);
+
+    let out = run(dir.path(), &["--tracked"]);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    let err = stderr(&out);
+    for path in paths {
+        assert!(err.contains(&format!("{path}:2: [retired-term]")), "{err}");
+        assert!(
+            err.contains(&format!(
+                "{path}:3: [script] bun run script がありません -> missing_superpowers_script"
+            )),
+            "{err}"
+        );
+    }
+}
+
+#[test]
 fn ci_and_lefthook_contexts_do_not_hide_missing_bun_scripts() {
     let dir = island_repo(Some("https://github.com/example/current.git"));
     write(dir.path(), "package.json", r#"{"scripts":{}}"#);
@@ -1031,7 +1067,8 @@ fn help_uses_the_shared_sections() {
         "Default:",
         "Writes:",
         "Exit:",
-        "1 = 問題あり（常駐文書の決定日・決定者の注記 [resident-annotation] を含む）",
+        "0 = エラーなし（--staged の TODO・CHANGELOG の体裁・容量は警告）",
+        "1 = エラーあり（常駐文書の決定日・決定者の注記 [resident-annotation] を含む）",
         "Examples:",
     ] {
         assert!(text.contains(section), "{section}\n{text}");
@@ -2787,6 +2824,58 @@ fn docs_profile_rejects_unknown_empty_and_non_string_declarations_without_change
 }
 
 #[test]
+fn staged_record_format_and_size_warn_but_tracked_and_range_fail() {
+    let dir = linked_repo();
+    let root = dir.path();
+    let base = head(root);
+    let oversized = "x".repeat(360_001);
+    write(
+        root,
+        "TODO.md",
+        &format!("# TODO\n\n## Next\n\n- [x] 完了\n\n{oversized}\n"),
+    );
+    write(
+        root,
+        "CHANGELOG.md",
+        &format!("# Incorrect\n\n{oversized}\n"),
+    );
+    git(root, &["add", "TODO.md", "CHANGELOG.md"]);
+
+    let assert_records = |out: &Output, exit, prefix: &str| {
+        let err = stderr(out);
+        assert_eq!(out.status.code(), Some(exit), "{err}");
+        for label in ["[todo]", "[todo-layout]", "[changelog]"] {
+            assert!(
+                err.lines()
+                    .any(|line| line.starts_with(prefix) && line.contains(label)),
+                "{label}: {err}"
+            );
+        }
+        for name in ["TODO.md", "CHANGELOG.md"] {
+            assert!(
+                err.lines().any(|line| line.starts_with(prefix)
+                    && line.contains(name)
+                    && line.contains("容量上限")),
+                "{name}: {err}"
+            );
+        }
+        assert_eq!(err.contains("warning: "), exit == 0, "{err}");
+    };
+    assert_records(
+        &run(root, &["--staged"]),
+        0,
+        "develop-docs-check: warning: ",
+    );
+    assert_records(&run(root, &["--tracked"]), 1, "develop-docs-check: ");
+    git(root, &["commit", "-qm", "layout under test"]);
+    assert_records(
+        &run(root, &["--range", &base, &head(root)]),
+        1,
+        "develop-docs-check: ",
+    );
+}
+
+#[test]
 fn docs_profile_selection_follows_the_range_head_and_staged_index() {
     let dir = repo(None);
     write(dir.path(), "README.md", "# public\n");
@@ -2803,8 +2892,13 @@ fn docs_profile_selection_follows_the_range_head_and_staged_index() {
     write(dir.path(), "TODO.md", "# TODO\n\n## Next\n\n- [ ] **y**\n");
     git(dir.path(), &["add", "."]);
     let staged = run(dir.path(), &["--staged"]);
-    assert_eq!(staged.status.code(), Some(1), "{}", stderr(&staged));
-    assert!(stderr(&staged).contains("[todo-layout]"));
+    assert_eq!(staged.status.code(), Some(0), "{}", stderr(&staged));
+    assert!(
+        stderr(&staged)
+            .lines()
+            .any(|line| line.starts_with("develop-docs-check: warning: ")
+                && line.contains("[todo-layout]"))
+    );
     git(dir.path(), &["commit", "-qm", "default"]);
     let oid = |name: &str| {
         let mut command = Command::new("git");

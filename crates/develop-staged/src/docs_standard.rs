@@ -1,19 +1,19 @@
 //! 共通の TODO / CHANGELOG の判定は `island_docs::records` が 1 か所で持つ。ここは pre-commit
 //! （`check-staged-docs`）と `archive-changelog` が使う入口と、CHANGELOG の退避だけを持つ。
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::BTreeSet;
 
 use develop_core::develop_tools_manifest::NotesLanguage;
 
 pub use island_docs::records::{
     CHANGELOG_ITEM_WARNING_BYTES, ChangelogStyle, Finding, FindingKind, inspect_changelog,
-    inspect_changelog_with_style, inspect_todo,
+    inspect_changelog_with_style, inspect_staged_todo, inspect_todo,
 };
 use island_docs::records::{changelog_item_date, is_month_heading, parse_month_heading};
 use island_docs::{check::Input, git::Repo, markdown::fence_mask, records};
 
 /// staged 本文を共通の parser / Git 証拠 / records 判定へ渡す。
-/// 既存入口の容量診断と warning はそのまま保ち、共通判定の error は重複させない。
+/// 体裁は警告として出し、公開履歴の参照は共通の照合結果をエラーとして加える。
 /// 呼出側は CHANGELOG が変更されたときだけ呼び、snapshot 読取前の HEAD を渡す。
 pub fn inspect_changelog_with_git(
     content: &[u8],
@@ -21,7 +21,7 @@ pub fn inspect_changelog_with_git(
     repo: &Repo,
     basis: &Result<String, String>,
 ) -> Vec<Finding> {
-    let mut findings = inspect_changelog_with_style(content, style);
+    let mut findings = records::inspect_staged_changelog(content, style);
     let Ok(text) = std::str::from_utf8(content) else {
         return findings;
     };
@@ -29,48 +29,38 @@ pub fn inspect_changelog_with_git(
         .into_iter()
         .filter_map(|(_, link)| link.ok().map(|link| link.sha))
         .collect();
-    let mut input = Input {
+    let input = Input {
         repo: repo.github_name(),
         changelog_stamp: style.is_stamped(),
         changelog_from_git_log: matches!(style, ChangelogStyle::GitLog(_)),
         changelog_format: style.format(),
         changelog_language: style.language(),
+        changelog_commits: if prefixes.is_empty() {
+            Default::default()
+        } else {
+            match basis
+                .as_ref()
+                .map_err(Clone::clone)
+                .and_then(|basis| repo.commit_link_evidence(&prefixes, basis))
+            {
+                Ok(evidence) => evidence,
+                Err(problem) => prefixes
+                    .into_iter()
+                    .map(|prefix| (prefix.to_owned(), Err(problem.clone())))
+                    .collect(),
+            }
+        },
         ..Input::default()
     };
-    input
-        .snapshot
-        .add_markdown("CHANGELOG.md", content.to_vec());
-    input.changelog_commits = if prefixes.is_empty() {
-        Default::default()
-    } else {
-        match basis
-            .as_ref()
-            .map_err(Clone::clone)
-            .and_then(|basis| repo.commit_link_evidence(&prefixes, basis))
-        {
-            Ok(evidence) => evidence,
-            Err(problem) => prefixes
-                .into_iter()
-                .map(|prefix| (prefix.to_owned(), Err(problem.clone())))
-                .collect(),
-        }
-    };
-    let mut seen: HashSet<_> = findings
-        .iter()
-        .filter(|finding| finding.kind == FindingKind::Error)
-        .map(|finding| (finding.line, finding.message.clone()))
-        .collect();
-    for found in records::check(&input) {
-        if !seen.insert((found.line, found.message.clone())) {
-            continue;
-        }
-        let finding = Finding {
-            kind: FindingKind::Error,
-            line: found.line,
-            message: found.message,
-        };
-        findings.push(finding);
-    }
+    findings.extend(
+        records::changelog_reference_findings(&input, text)
+            .into_iter()
+            .map(|found| Finding {
+                kind: FindingKind::Error,
+                line: found.line,
+                message: found.message,
+            }),
+    );
     findings
 }
 

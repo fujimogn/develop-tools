@@ -32,7 +32,19 @@ fn state(home: &Path) -> state::State {
 }
 fn command(home: &Path) -> Command {
     let mut command = support::harness_command();
-    command.arg("--inherited").arg(home);
+    command
+        .env("GITHUB_ACTIONS", "false")
+        .arg("--cli-fixture")
+        .arg(home)
+        .args([
+            "real",
+            "--",
+            "/bin/sh",
+            "-c",
+            r#"printf payload > "$1""#,
+            "sh",
+        ])
+        .arg(home.join("payload"));
     command
 }
 fn pass_fd(command: &mut Command, fd: i32) {
@@ -187,12 +199,60 @@ fn valid_inherited_slot_does_not_enqueue() {
     let before = fs::read(&sequence).unwrap();
     let mut child = command(&home);
     pass_fd(&mut child, inherited.as_raw_fd());
+    let (mut read, write) = std::os::unix::net::UnixStream::pair().unwrap();
+    let event_fd = write.as_raw_fd();
+    child.env("DEVELOP_HEAVY_CHECK_EVENT_FD", event_fd.to_string());
+    unsafe {
+        child.pre_exec(move || {
+            if libc::fcntl(event_fd, libc::F_SETFD, 0) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
     assert_eq!(run(child).0, 0);
     assert_eq!(
         fs::read(sequence).unwrap(),
         before,
         "reentry registered a second ticket"
     );
+    drop(write);
+    let mut jsonl = String::new();
+    read.read_to_string(&mut jsonl).unwrap();
+    let acquired = jsonl
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .find(|event| event["event"] == "acquired")
+        .expect("reentry did not emit an acquired event");
+    assert_eq!(acquired["reused"], true);
+    assert!(home.join("payload").exists());
+}
+
+fn wait_for_ticket(sequence: &Path, before: &[u8]) {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while fs::read(sequence).unwrap() == before {
+        assert!(Instant::now() < deadline, "the caller did not join FIFO");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn missing_marker_waits_for_the_outer_slot() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let fixture = Fixture::new();
+    let home = support::directory(&fixture.path().join("account"));
+    let slot = Ticket::register(state(&home))
+        .unwrap()
+        .wait(&MonotonicClock::default())
+        .unwrap();
+    let sequence = home.join(".cache/develop-tools/heavy-check/queue/next");
+    let before = fs::read(&sequence).unwrap();
+    let result = run_with(command(&home), |_| {
+        wait_for_ticket(&sequence, &before);
+        assert!(!home.join("payload").exists());
+        drop(slot);
+    });
+    assert_eq!(result.0, 0);
     assert!(home.join("payload").exists());
 }
 
@@ -245,7 +305,12 @@ fn env_only_or_other_open_description_is_rejected() {
         if case == "pipe" {
             pass_fd(&mut child, pipe.as_raw_fd());
         }
-        assert_rejected(child, &home);
+        let sequence = home.join(".cache/develop-tools/heavy-check/queue/next");
+        let before = fs::read(&sequence).ok();
+        let (code, _) = run(child);
+        assert_eq!(code, 75, "{case}");
+        assert!(!home.join("payload").exists(), "{case}");
+        assert_eq!(fs::read(sequence).ok(), before, "{case} joined FIFO");
         drop(slot);
     }
 }

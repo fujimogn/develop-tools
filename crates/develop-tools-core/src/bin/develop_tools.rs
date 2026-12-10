@@ -25,9 +25,28 @@ fn read(path: &str) -> Result<Option<String>, Diagnostic> {
 
 fn main() -> ExitCode {
     let args = std::env::args_os().skip(1).collect::<Vec<_>>();
+    if let Some((_, command_args)) = args
+        .split_first()
+        .filter(|(first, _)| *first == "file-name")
+    {
+        let command_args = command_args
+            .iter()
+            .map(|arg| arg.to_str().map(str::to_owned))
+            .collect::<Option<Vec<_>>>();
+        let result = command_args
+            .ok_or_else(|| "引数を UTF-8 で指定してください".to_owned())
+            .and_then(|args| develop_tools_core::file_name::run(&args));
+        return match result {
+            Ok(code) => ExitCode::from(code),
+            Err(error) => {
+                eprintln!("{error}");
+                ExitCode::from(2)
+            }
+        };
+    }
     if matches!(args.as_slice(), [help] if help == "--help" || help == "-h") {
         println!(
-            "Usage: develop-tools bun-version\nDefault: checkout root の Bun 版を出力します。\nWrites: なし。\nExit: 0 成功、1 宣言不正、2 呼び方の誤り。"
+            "Usage: develop-tools <bun-version|file-name>\nDefault: サブコマンドを指定します。bun-version は Bun の固定版を表示し、file-name は命名規則と生成表を検査します。\nWrites: なし。\nExit: 0 成功、1 宣言不正・命名違反・表のずれ、2 引数・設定・Git の異常。"
         );
         return ExitCode::SUCCESS;
     }

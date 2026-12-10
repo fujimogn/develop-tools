@@ -990,10 +990,14 @@ fn known_keys(value: &Value) -> bool {
                 | "adrReservedNumbers"
                 | "adrSanitizedNumbers"
                 | "ci"
+                | "fileNames"
         )
     }) || optional_string(object, "docsProfile").is_err()
         || adr_contract(value).is_err()
         || ci_declaration(value).is_err()
+        || object
+            .get("fileNames")
+            .is_some_and(|rules| !rules.is_object())
         || object
             .get("integrationBranch")
             .is_some_and(|branch| !branch.is_string())

@@ -20,6 +20,7 @@ pub mod changelog_commit_link;
 pub mod changelog_title;
 pub mod cli_help;
 pub mod develop_tools_manifest;
+pub mod file_name;
 pub mod heavy_check;
 pub mod managed_block;
 pub mod process;

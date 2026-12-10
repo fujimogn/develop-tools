@@ -40,7 +40,7 @@ The resolver needs `curl`, `tar`, `jq` and `sha256sum` or `shasum`. In GitHub Ac
 | Binary | Purpose |
 |---|---|
 | `develop-docs-check` | Check local Markdown links, heading anchors and size limits in tracked, staged or ranged files. |
-| `check-staged-docs` | Check a staged `TODO.md` and `CHANGELOG.md`. |
+| `check-staged-docs` | Warn about layout and size in staged `TODO.md` and `CHANGELOG.md`. Invalid public history references or unreadable inputs stop the commit. |
 | `check-staged-adr` | Check the structure of staged architecture decision records and their numbers against the ADR numbering contract in the staged `.develop-tools.json`. |
 | `inspect-adr` | Inspect all working-tree ADRs, including numbering, archives, the template and the README index. |
 | `run-heavy-check` | Serialize heavy checks for the current account while preserving payload arguments and standard input. |
@@ -254,8 +254,28 @@ run-heavy-check が一つだけ消費する。resolver 自体は固定版の取�
 account root の EROFS/EACCES/EPERM による fallback は、安全性の確認後に別の安全な HOME だけで行う。
 `--executor-context=headless-sandbox` は明示された executor の HOME に独立枠を作り、
 account root が書込可能でも host 共通保護とは数えない。`GITHUB_ACTIONS=true` は取得せず raw code を返す。
+子に渡す `CARGO_BUILD_JOBS` と `NEXTEST_TEST_THREADS` は、それぞれ呼び出し元の環境変数、
+機の設定、既定の `8` の順で決める。通常のホスト実行では OS アカウントの
+`~/.config/develop-tools/heavy-check-slot.json` に任意の正整数を追加できる。
+
+```json
+{"slots": 1, "cargoBuildJobs": 6, "nextestTestThreads": 4}
+```
+
+旧版の `run-heavy-check` は追加キーを拒否するため、機の設定を編集する前に、その機で使う固定版も含めて対応版へ更新する。
+ローカルの隔離・枠なしの実行でも、未指定の値には `8` を渡す。
+`GITHUB_ACTIONS=true` の場合、並列数の環境変数は呼び出し元の値をそのまま引き継ぐ。
+`CARGO_BUILD_JOBS` と `NEXTEST_TEST_THREADS` は、それぞれ repo の Cargo 設定と nextest の profile の値より優先される。
+Cargo の `--jobs` や nextest の `--test-threads` など、コマンドに指定した引数はそのまま渡す。
+
 local の payload 75 は 1 に写し、signal は 128+signal とする。状態を用意できないときは
-`warning: ...; running without a slot` を出して枠なしで実行し、継承した枠が不正な時だけ 75 を返す。
+`warning: ...; running without a slot` を出して従来の枠なし実行に進む。
+この場合は継承の印の有無に関係なく、結果を `state-unavailable` と記録する。
+
+安全な状態を用意できるホストで、正規の保持中 slot FD を検証できた場合は、元の枠を使う。
+stderr に `run-heavy-check: reused inherited slot` を出し、`acquired` に `reused: true` を記録する。
+継承の印があり FD を検証できなければ、理由を stderr に出して FIFO 登録前に exit 75 を返す。
+Shipper の sandbox では外側がホストで枠を保持する。sandbox への枠の bind mount や FD の転送は不要。
 
 stderr に `queued ticket=N`、待機中30秒ごとの `still waiting after Ns; head ticket=N`、
 `acquired after Ns`、`completed after Ns; exit=N`、または
@@ -282,3 +302,10 @@ Mac の端末・peer PID 契約は platform gate に残る。未接続の入口�
 ## License
 
 [MIT](./LICENSE)
+
+
+## File naming checks
+
+Run `develop-tools file-name check --staged` in pre-commit and `develop-tools file-name check --tracked` in an existing CI job. Add `--report --json` during migration to obtain a count and repository-relative paths without failing on naming violations. The JSON also reports the number of examined paths excluded by each declared directory, including zero. Nested declarations each count all their descendants. Git and configuration errors still exit with status 2. Both modes read names and configuration from the Git index.
+
+A repository may set `fileNames.enabledRules` to the rule IDs it has adopted and `fileNames.excludedDirectories` to repository-relative directories containing generated or externally imported files. Directory exclusions apply to every checked extension. The common rules are bundled from the public CLI workspace’s `config/file-name-rules.json`. In the repository that publishes the naming rules document, `develop-tools file-name docs --render` prints the generated rules block, and `develop-tools file-name docs --check` detects edits to it.

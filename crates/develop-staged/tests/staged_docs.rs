@@ -77,12 +77,10 @@ fn english_changelog_reads_language_and_stamp_gate_from_index() {
     git_ok(repo.path(), &["add", ".config/develop-tools.json"]);
     fs::write(&manifest, declared).unwrap();
     let out = run_checker(repo.path(), &[]);
-    assert_eq!(
-        out.status.code(),
-        Some(1),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
+    assert!(stderr.contains("warning: CHANGELOG.md:"), "{stderr}");
+    assert!(stderr.contains("全角括弧の日付がありません"), "{stderr}");
 }
 
 #[test]
@@ -98,9 +96,9 @@ fn checker_reads_staged_content_instead_of_working_tree_content() {
     git_ok(repo.path(), &["add", "TODO.md"]);
     fs::write(repo.path().join("TODO.md"), valid_todo()).unwrap();
     let staged_bad = run_checker(repo.path(), &[]);
-    assert_eq!(staged_bad.status.code(), Some(1));
+    assert_eq!(staged_bad.status.code(), Some(0));
     let stderr = String::from_utf8_lossy(&staged_bad.stderr);
-    assert!(stderr.contains("TODO.md"), "{stderr}");
+    assert!(stderr.contains("warning: TODO.md"), "{stderr}");
     assert!(stderr.contains("[x]"), "{stderr}");
 }
 
@@ -121,15 +119,16 @@ fn checker_accepts_a_long_todo_item_without_a_warning() {
 }
 
 #[test]
-fn checker_rejects_a_staged_document_over_its_byte_limit() {
+fn checker_warns_about_a_staged_document_over_its_byte_limit() {
     let repo = repository();
     let oversized = format!("{}\n", "x".repeat(36_000));
     fs::write(repo.path().join("TODO.md"), oversized).unwrap();
     git_ok(repo.path(), &["add", "TODO.md"]);
 
     let output = run_checker(repo.path(), &[]);
-    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.status.code(), Some(0));
     let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("warning: "), "{stderr}");
     assert!(
         stderr.contains(&develop_staged::docs_standard::TODO_MAX_BYTES.to_string()),
         "{stderr}"
@@ -148,8 +147,9 @@ fn checker_recommends_archiving_an_oversized_staged_changelog() {
 
     let output = run_checker(repo.path(), &[]);
 
-    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.status.code(), Some(0));
     let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("warning: "), "{stderr}");
     assert!(
         stderr.contains(&develop_staged::docs_standard::CHANGELOG_MAX_BYTES.to_string()),
         "{stderr}"
@@ -169,7 +169,7 @@ fn checker_ignores_nested_todo_files() {
 }
 
 #[test]
-fn checker_rejects_invalid_changelog_and_accepts_a_date_suffix() {
+fn checker_warns_about_invalid_changelog_layout_and_accepts_a_date_suffix() {
     let repo = repository();
     fs::write(repo.path().join("CHANGELOG.md"), valid_changelog()).unwrap();
     git_ok(repo.path(), &["add", "CHANGELOG.md"]);
@@ -189,8 +189,9 @@ fn checker_rejects_invalid_changelog_and_accepts_a_date_suffix() {
     .unwrap();
     git_ok(repo.path(), &["add", "CHANGELOG.md"]);
     let invalid = run_checker(repo.path(), &[]);
-    assert_eq!(invalid.status.code(), Some(1));
+    assert_eq!(invalid.status.code(), Some(0));
     let stderr = String::from_utf8_lossy(&invalid.stderr);
+    assert!(stderr.contains("warning: "), "{stderr}");
     assert!(stderr.contains("CHANGELOG.md"), "{stderr}");
 }
 
@@ -207,8 +208,9 @@ fn checker_drops_inherited_git_environment_before_reading_index() {
             ("GIT_INDEX_FILE", "/missing/decoy/index"),
         ],
     );
-    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.status.code(), Some(0));
     let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("warning: "), "{stderr}");
     assert!(stderr.contains("TODO.md"), "{stderr}");
     assert!(stderr.contains("[x]"), "{stderr}");
 }
@@ -242,8 +244,9 @@ fn checker_reads_the_explicit_index_relative_to_its_starting_directory() {
     let relative_index = relative_index.to_str().unwrap();
     let explicit_index = run_checker_args(repo.path(), &["--index-file", relative_index], &[]);
 
-    assert_eq!(explicit_index.status.code(), Some(1));
+    assert_eq!(explicit_index.status.code(), Some(0));
     let stderr = String::from_utf8_lossy(&explicit_index.stderr);
+    assert!(stderr.contains("warning: "), "{stderr}");
     assert!(stderr.contains("TODO.md"), "{stderr}");
     assert!(stderr.contains("[x]"), "{stderr}");
 }
@@ -353,9 +356,9 @@ fn checker_uses_the_explicit_index_inside_a_linked_worktrees_git_directory() {
     assert_eq!(default_index.status.code(), Some(0));
     let alternate_index = alternate_index.to_str().unwrap();
     let explicit_index = run_checker_args(&linked, &["--index-file", alternate_index], &[]);
-    assert_eq!(explicit_index.status.code(), Some(1));
+    assert_eq!(explicit_index.status.code(), Some(0));
     let stderr = String::from_utf8_lossy(&explicit_index.stderr);
-    assert!(stderr.contains("TODO.md"), "{stderr}");
+    assert!(stderr.contains("warning: TODO.md"), "{stderr}");
     assert!(stderr.contains("[x]"), "{stderr}");
 }
 
@@ -381,7 +384,7 @@ fn checker_selects_changelog_shape_from_index_manifest() {
             valid_changelog(),
             1,
         ),
-        (None, stamped_changelog(), 1),
+        (None, stamped_changelog(), 0),
         (Some("{}"), valid_changelog(), 0),
         (Some("not JSON"), stamped_changelog(), 2),
         (
@@ -627,6 +630,47 @@ fn commit_link_errors_and_optional_links_match_common_checker() {
 }
 
 #[test]
+fn presentation_warnings_do_not_hide_commit_link_errors() {
+    let (repo, head, _) = link_history();
+    fs::write(
+        repo.path().join("TODO.md"),
+        format!("## その他\n- [x] 完了\n{}", "x".repeat(36_000)),
+    )
+    .unwrap();
+    git_ok(repo.path(), &["add", "TODO.md"]);
+    let changelog = linked_changelog(&head[..8]).replacen("# Changelog", "# Changes", 1);
+    stage_changelog(repo.path(), &changelog);
+
+    let output = run_checker(repo.path(), &[]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "{stderr}");
+    assert!(
+        stderr.contains("warning: TODO.md") && stderr.contains("warning: CHANGELOG.md:1"),
+        "{stderr}"
+    );
+    assert!(
+        !stderr.lines().any(|line| line.starts_with("error:")),
+        "{stderr}"
+    );
+
+    stage_changelog(
+        repo.path(),
+        &changelog.replace("example/current", "other/repo"),
+    );
+    let output = run_checker(repo.path(), &[]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("warning: CHANGELOG.md:1"), "{stderr}");
+    assert!(
+        stderr
+            .lines()
+            .any(|line| line.starts_with("error: CHANGELOG.md:")
+                && line.contains("commit link の宛先")),
+        "{stderr}"
+    );
+}
+
+#[test]
 fn unchanged_changelog_does_not_block_staged_todo_with_bad_commit_link() {
     let (repo, _, side) = link_history();
     stage_changelog(repo.path(), &linked_changelog(&side[..8]));
@@ -639,17 +683,17 @@ fn unchanged_changelog_does_not_block_staged_todo_with_bad_commit_link() {
 #[test]
 fn commit_link_bytes_still_count_towards_warning_and_limit() {
     let (repo, head, _) = link_history();
-    for (length, expected) in [(500, 0), (360_000, 1)] {
+    for length in [500, 360_000] {
         let text = linked_changelog(&head[..8]).replace("要約", &"x".repeat(length));
         stage_changelog(repo.path(), &text);
         let output = run_checker(repo.path(), &[]);
         let stderr = String::from_utf8_lossy(&output.stderr);
-        assert_eq!(output.status.code(), Some(expected), "{stderr}");
+        assert_eq!(output.status.code(), Some(0), "{stderr}");
         assert!(
             stderr.contains("warning:") && stderr.contains("500"),
             "{stderr}"
         );
-        if expected == 1 {
+        if length == 360_000 {
             assert!(stderr.contains("360000"), "{stderr}");
         }
     }
@@ -891,6 +935,8 @@ fn staged_git_log_release_keeps_old_stamps_and_checks_dates() {
     .unwrap();
     git_ok(repo.path(), &["add", "CHANGELOG.md"]);
     let output = run_checker(repo.path(), &[]);
-    assert_eq!(output.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&output.stderr).contains("新しい日付から並べてください"));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "{stderr}");
+    assert!(stderr.contains("warning: CHANGELOG.md:"), "{stderr}");
+    assert!(stderr.contains("新しい日付から並べてください"), "{stderr}");
 }

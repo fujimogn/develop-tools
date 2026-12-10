@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.32] - 2026-12-10
+
+### Changed
+
+- `check-staged-docs` and `develop-docs-check --staged` exit 0 when TODO or CHANGELOG findings are limited to layout and size warnings. Invalid public history references still exit 1. `develop-docs-check --tracked` and `--range` still enforce formatting and size limits.
+- Reuse a verified slot for nested host checks and record the reuse. Reject invalid markers before joining the FIFO when safe state exists. When a sandbox cannot prepare safe state, warn and run the check with the `state-unavailable` context.
+- Default Cargo jobs and nextest threads to 8 in `run-heavy-check`, preserving explicit environment values and allowing host overrides in the existing slot configuration. GitHub Actions keeps the caller's parallelism environment unchanged.
+- Report per-directory exclusion counts in `file-name check --json` and keep checking Rust module directories above excluded contents.
+- Automatically exclude vendored skill directories from `file-name check` using tracked `UPSTREAM.md` records and the existing distribution manifest in receiving repositories.
+
+### Added
+
+- Add `develop-tools file-name` to check staged or tracked names, report migration findings as JSON, and render or check the shared rules table. Repositories can enable rule groups and exclude directories containing generated or imported files.
+
 ## [0.6.31] - 2026-12-07
 
 ### Security

@@ -17,8 +17,8 @@ pub const CONTROL_FD_ENV: &str = "DEVELOP_HEAVY_CHECK_CONTROL_FD";
 pub struct InheritedSlot(File);
 impl InheritedSlot {
     /// Validate against retained, safe state; the probe opens its own description.
-    /// A missing environment identity means normal admission; malformed identity
-    /// is unavailable and must never fall back to unlocked execution.
+    /// This is only called after state preparation succeeds. Missing identity
+    /// means normal admission; malformed identity rejects reentry.
     pub fn from_environment(state: &State) -> Result<Option<Self>, StateError> {
         let Some(value) = std::env::var_os(SLOT_FD_ENV) else {
             return Ok(None);
@@ -27,7 +27,10 @@ impl InheritedSlot {
             .to_str()
             .and_then(|value| value.parse::<RawFd>().ok())
             .filter(|fd| *fd > 2)
-            .ok_or_else(|| invalid(state))?;
+            .ok_or_else(|| StateError::Io {
+                path: state.path().join("slot.lock"),
+                error: io::Error::other("slot marker is not a descriptor number above 2"),
+            })?;
         Self::validate(state, fd).map(Some)
     }
 

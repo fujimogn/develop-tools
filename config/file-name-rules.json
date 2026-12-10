@@ -1,0 +1,123 @@
+{
+  "rules": [
+    {
+      "id": "rust",
+      "target": "Rust .rs",
+      "extensions": [
+        "rs"
+      ],
+      "pattern": "stem",
+      "case": "snake_case",
+      "example": "record_root.rs"
+    },
+    {
+      "id": "rust-module-directory",
+      "target": "Rust のモジュールディレクトリ",
+      "pattern": "rust-module-directory",
+      "case": "snake_case",
+      "roots": [
+        "src",
+        "tests",
+        "benches",
+        "examples"
+      ],
+      "example": "src/formation_run/"
+    },
+    {
+      "id": "cargo-package-directory",
+      "target": "Cargo パッケージのディレクトリ",
+      "pattern": "cargo-package-directory",
+      "case": "kebab-case",
+      "example": "packages/plugin-sdk/"
+    },
+    {
+      "id": "typescript",
+      "target": "TypeScript .ts / .tsx",
+      "extensions": [
+        "ts",
+        "tsx"
+      ],
+      "pattern": "typescript",
+      "case": "kebab-case",
+      "example": "_fake-db-boundaries.ts、address-fields.tsx"
+    },
+    {
+      "id": "markdown",
+      "target": "Markdown .md",
+      "extensions": [
+        "md"
+      ],
+      "pattern": "markdown",
+      "case": "kebab-case",
+      "fixed": [
+        "README",
+        "AGENTS",
+        "CHANGELOG",
+        "CLAUDE",
+        "GEMINI",
+        "DESIGN",
+        "TODO",
+        "CONTEXT",
+        "LICENSE",
+        "NOTICE",
+        "THIRD_PARTY_NOTICES",
+        "THIRD-PARTY-LICENSES",
+        "SECURITY",
+        "CONTRIBUTING",
+        "CODE_OF_CONDUCT",
+        "SKILL"
+      ],
+      "example": "README.ja.md、2026-12-09-file-name-scan.md、adr/0001-a-decision.md",
+      "localized": [
+        "README"
+      ],
+      "scopedFixed": [
+        {
+          "directory": ".github",
+          "basename": "PULL_REQUEST_TEMPLATE"
+        }
+      ]
+    },
+    {
+      "id": "shell",
+      "target": "Shell .sh / .zsh",
+      "extensions": [
+        "sh",
+        "zsh"
+      ],
+      "pattern": "shell",
+      "case": "kebab-case",
+      "roots": [
+        "bootstrap.d"
+      ],
+      "suffixes": [
+        "test",
+        "template"
+      ],
+      "example": "bootstrap.d/22-1password-ssh-agent.sh"
+    },
+    {
+      "id": "json",
+      "target": "JSON .json / .jsonc",
+      "extensions": [
+        "json",
+        "jsonc"
+      ],
+      "pattern": "json",
+      "case": "kebab-case",
+      "suffixes": [
+        "schema",
+        "config",
+        "generated",
+        "architecture",
+        "workflow",
+        "sequence",
+        "dataflow",
+        "lifecycle"
+      ],
+      "example": "package.json、event.schema.json",
+      "leadingDot": true
+    }
+  ],
+  "pending": "Python は用途確認後に導入する。import 用は snake_case、直接実行するスクリプトは kebab-case。TOML・YAML・SQL・Astro・systemd unit は棚卸しに留める。"
+}

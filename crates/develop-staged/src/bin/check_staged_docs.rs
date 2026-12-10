@@ -8,7 +8,7 @@ use std::process::Command;
 use develop_core::cli_help::Help;
 use develop_core::{develop_tools_manifest, git};
 use develop_staged::docs_standard::{
-    ChangelogStyle, Finding, FindingKind, inspect_changelog_with_git, inspect_todo,
+    ChangelogStyle, Finding, FindingKind, inspect_changelog_with_git, inspect_staged_todo,
 };
 use develop_staged::staged_adr::resolve_index_file;
 
@@ -81,7 +81,7 @@ fn main() {
             Err(message) => fatal(&message),
         };
         let findings = match path {
-            "TODO.md" => inspect_todo(&contents),
+            "TODO.md" => inspect_staged_todo(&contents),
             "CHANGELOG.md" => {
                 let style = match changelog_style(&repo, &paths, index_file.as_deref()) {
                     Ok(style) => style,

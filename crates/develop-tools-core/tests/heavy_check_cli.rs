@@ -38,6 +38,77 @@ fn local_75_maps_to_one_but_ci_preserves_75() {
             .unwrap();
         assert_eq!(output.status.code(), Some(expected));
     }
+    for (cargo_jobs, nextest_threads, expected) in
+        [(None, None, "unset:unset"), (Some("3"), Some("5"), "3:5")]
+    {
+        assert_child_parallelism(cli(true), cargo_jobs, nextest_threads, expected);
+    }
+}
+
+#[test]
+fn child_parallelism_defaults_to_eight_and_preserves_explicit_values() {
+    let home = support::fixture();
+    for (cargo_jobs, nextest_threads, expected) in [
+        (None, None, "8:8"),
+        (Some("3"), None, "3:8"),
+        (None, Some("5"), "8:5"),
+        (Some("3"), Some("5"), "3:5"),
+    ] {
+        assert_child_parallelism(
+            fixture_cli(home.path(), false),
+            cargo_jobs,
+            nextest_threads,
+            expected,
+        );
+    }
+}
+
+#[test]
+fn account_parallelism_settings_are_overridden_independently() {
+    let home = support::fixture();
+    let config = home.path().join(".config/develop-tools");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(
+        config.join("heavy-check-slot.json"),
+        r#"{"slots":1,"cargoBuildJobs":4,"nextestTestThreads":6}"#,
+    )
+    .unwrap();
+    assert_child_parallelism(fixture_cli(home.path(), false), None, None, "4:6");
+    assert_child_parallelism(fixture_cli(home.path(), false), Some("2"), None, "2:6");
+    assert_child_parallelism(fixture_cli(home.path(), false), None, Some("3"), "4:3");
+}
+
+fn assert_child_parallelism(
+    mut command: Command,
+    cargo_jobs: Option<&str>,
+    nextest_threads: Option<&str>,
+    expected: &str,
+) {
+    for (key, value) in [
+        ("CARGO_BUILD_JOBS", cargo_jobs),
+        ("NEXTEST_TEST_THREADS", nextest_threads),
+    ] {
+        if let Some(value) = value {
+            command.env(key, value);
+        } else {
+            command.env_remove(key);
+        }
+    }
+    let output = command
+        .args([
+            "--",
+            "/bin/sh",
+            "-c",
+            r#"printf '%s:%s' "${CARGO_BUILD_JOBS-unset}" "${NEXTEST_TEST_THREADS-unset}""#,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8(output.stdout).unwrap(), expected);
 }
 
 use develop_tools_core::heavy_check::state::{self, NativeFilesystem, StateLayout};
@@ -408,39 +479,44 @@ fn headless_state_refusal_reports_the_reason_and_a_safe_next_action() {
 
 #[test]
 fn unmapped_root_and_home_owners_warn_and_run_without_a_slot() {
-    let home = support::fixture();
-    let mut command = support::harness_command();
-    command
-        .arg("--cli-fixture")
-        .arg(home.path())
-        .arg("unmapped-ancestors")
-        .env("GITHUB_ACTIONS", "false")
-        .process_group(0)
-        .args(["--", "/bin/sh", "-c", "printf PAYLOAD_RAN; exit 37"])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let read = events(&mut command);
-    let output = command.output().unwrap();
-    let stderr = String::from_utf8(output.stderr).unwrap();
-    assert_eq!(output.status.code(), Some(37), "{stderr}");
-    assert_eq!(output.stdout, b"PAYLOAD_RAN");
-    let warnings: Vec<_> = stderr
-        .lines()
-        .filter(|line| line.contains("warning:"))
-        .collect();
-    assert_eq!(warnings.len(), 1, "{stderr}");
-    assert!(warnings[0].contains("heavy_check_state_owner"), "{stderr}");
-    assert!(warnings[0].contains("running without a slot"), "{stderr}");
-    assert!(!stderr.contains("tests not run"), "{stderr}");
-    assert!(!home.path().join(".cache").exists());
-    let events = read_events(read);
-    assert!(events.iter().all(|event| event["event"] != "acquired"));
-    assert!(events.iter().all(|event| event["event"] != "queued"));
-    let end = events.last().unwrap();
-    assert_eq!(end["event"], "completed");
-    assert_eq!(end["executed"], true);
-    assert_eq!(end["rawExit"], 37);
-    assert_eq!(end["context"], "state-unavailable");
+    for marker in [None, Some("invalid-fd")] {
+        let home = support::fixture();
+        let mut command = support::harness_command();
+        command
+            .arg("--cli-fixture")
+            .arg(home.path())
+            .arg("unmapped-ancestors")
+            .env("GITHUB_ACTIONS", "false")
+            .process_group(0)
+            .args(["--", "/bin/sh", "-c", "printf PAYLOAD_RAN; exit 37"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if let Some(marker) = marker {
+            command.env("DEVELOP_HEAVY_CHECK_SLOT_FD", marker);
+        }
+        let read = events(&mut command);
+        let output = command.output().unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(output.status.code(), Some(37), "{stderr}");
+        assert_eq!(output.stdout, b"PAYLOAD_RAN");
+        let warnings: Vec<_> = stderr
+            .lines()
+            .filter(|line| line.contains("warning:"))
+            .collect();
+        assert_eq!(warnings.len(), 1, "{stderr}");
+        assert!(warnings[0].contains("heavy_check_state_owner"), "{stderr}");
+        assert!(warnings[0].contains("running without a slot"), "{stderr}");
+        assert!(!stderr.contains("tests not run"), "{stderr}");
+        assert!(!home.path().join(".cache").exists());
+        let events = read_events(read);
+        assert!(events.iter().all(|event| event["event"] != "acquired"));
+        assert!(events.iter().all(|event| event["event"] != "queued"));
+        let end = events.last().unwrap();
+        assert_eq!(end["event"], "completed");
+        assert_eq!(end["executed"], true);
+        assert_eq!(end["rawExit"], 37);
+        assert_eq!(end["context"], "state-unavailable");
+    }
 }
 
 #[test]

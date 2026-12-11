@@ -14,6 +14,7 @@ pub const RESOLVER_PATH: &str = ".develop-tools/resolve";
 pub const CONFIG_RESOLVER_PATH: &str = ".config/develop-tools/resolve";
 pub const LINUX_TARGET: &str = "x86_64-unknown-linux-gnu";
 pub const MACOS_TARGET: &str = "aarch64-apple-darwin";
+pub const VERSIONED_MARKDOWN_DIRECTORIES: &str = "versionedMarkdownDirectories";
 /// ADR 番号の契約の欄。値の正本は配る側の台帳で、配布がこの名前のまま写す。
 /// 作業ツリーの `root` で版固定 file を探し、repo 相対の path を返す。無ければ `None`。
 pub fn locate(root: &Path) -> Result<Option<&'static str>, String> {
@@ -118,6 +119,7 @@ pub struct AdrContract {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct PlatformCheck {
+    pub generic_cpu: bool,
     /// 1 つの path か重複の無い空でない配列で宣言し、読んだ後は常に配列。
     pub cargo_workspaces: Vec<String>,
     pub bun: bool,
@@ -130,9 +132,11 @@ pub struct PlatformCheck {
 /// develop-sync は読むだけで書き換えない。
 #[derive(Debug, PartialEq, Eq)]
 pub struct CiDeclaration {
+    pub generic_cpu: bool,
     pub record_only_skip: bool,
     /// Skip docs-only pushes; the repository must check docs locally before shipping.
     pub skip_docs_only_push: bool,
+    pub file_name_check: bool,
     pub rust: Option<RustCi>,
     pub bun: Option<BunCi>,
 }
@@ -277,6 +281,7 @@ pub struct Declaration {
     pub platforms: Vec<Platform>,
     pub platform_check: PlatformCheck,
     pub preflight_workflow: Option<String>,
+    pub macos_preflight_on_mini: bool,
     pub release: Option<Value>,
     pub changelog_stamp: bool,
     pub changelog_from_git_log: bool,
@@ -356,6 +361,14 @@ fn relative_workspace(path: &str) -> bool {
                 .all(|segment| !matches!(segment, "" | "." | "..")))
 }
 
+fn generic_cargo_cpu(check: Option<&Value>) -> Result<bool, String> {
+    match check.and_then(|check| check.get("cpu")) {
+        None => Ok(false),
+        Some(value) if value.as_str() == Some("generic") => Ok(true),
+        Some(_) => Err("platformCheck.cpu は generic だけを指定できます".into()),
+    }
+}
+
 /// `value` の object から軽い CI の宣言を読む。欄が無ければ `None`。
 pub fn ci_declaration(value: &Value) -> Result<Option<CiDeclaration>, String> {
     let object = value.as_object().ok_or("JSON object が必要です")?;
@@ -365,7 +378,13 @@ pub fn ci_declaration(value: &Value) -> Result<Option<CiDeclaration>, String> {
     let ci = stack(
         ci,
         "ci",
-        &["rust", "bun", "recordOnlySkip", "skipDocsOnlyPush"],
+        &[
+            "rust",
+            "bun",
+            "recordOnlySkip",
+            "skipDocsOnlyPush",
+            "fileNameCheck",
+        ],
     )?;
     if !ci.contains_key("rust") && !ci.contains_key("bun") {
         return Err("ci は rust か bun の片方か両方を持たなければなりません".into());
@@ -492,15 +511,28 @@ pub fn ci_declaration(value: &Value) -> Result<Option<CiDeclaration>, String> {
     };
     let record_only_skip = flag("recordOnlySkip")?;
     let skip_docs_only_push = flag("skipDocsOnlyPush")?;
+    let file_name_check = flag("fileNameCheck")?;
     if record_only_skip && rust.as_ref().is_some_and(|rust| rust.jobs.is_some()) {
         return Err("ci.rust.jobs と ci.recordOnlySkip は併用できません".into());
     }
     if record_only_skip && skip_docs_only_push {
         return Err("ci.skipDocsOnlyPush と ci.recordOnlySkip は同時にtrueにできません".into());
     }
+    if file_name_check && skip_docs_only_push {
+        return Err("ci.fileNameCheck は ci.skipDocsOnlyPush と併用できません".into());
+    }
+    if file_name_check
+        && bun
+            .as_ref()
+            .is_some_and(|bun| bun.oxc_compare_placement.is_some())
+    {
+        return Err("ci.fileNameCheck は ci.bun.oxcComparePlacement と併用できません".into());
+    }
     Ok(Some(CiDeclaration {
+        generic_cpu: generic_cargo_cpu(object.get("platformCheck"))?,
         record_only_skip,
         skip_docs_only_push,
+        file_name_check,
         rust,
         bun,
     }))
@@ -905,6 +937,22 @@ pub fn declaration(value: &Value) -> Result<Declaration, String> {
             return Err("platforms を宣言するときは release.preflightWorkflow も必要です".into());
         }
     }
+    let macos_preflight_on_mini = match release
+        .as_ref()
+        .and_then(|value| value.get("macosPreflight"))
+    {
+        None => false,
+        Some(Value::String(value)) if value == "github" => false,
+        Some(Value::String(value)) if value == "mini" && platforms.contains(&Platform::Macos) => {
+            true
+        }
+        Some(_) => {
+            return Err(
+                "release.macosPreflight は github か、macos を宣言した場合の mini にしてください"
+                    .into(),
+            );
+        }
+    };
     let platform_check = match object.get("platformCheck") {
         None => None,
         Some(Value::Object(check)) => Some(check),
@@ -912,6 +960,7 @@ pub fn declaration(value: &Value) -> Result<Declaration, String> {
     };
     let field = |key: &str| platform_check.and_then(|check| check.get(key));
     let platform_check = PlatformCheck {
+        generic_cpu: generic_cargo_cpu(object.get("platformCheck"))?,
         cargo_workspaces: match field("cargoWorkspace") {
             None => vec![".".into()],
             Some(Value::String(path)) if relative_workspace(path) => vec![path.clone()],
@@ -955,6 +1004,7 @@ pub fn declaration(value: &Value) -> Result<Declaration, String> {
         platforms,
         platform_check,
         preflight_workflow,
+        macos_preflight_on_mini,
         release,
         release_notes,
         changelog_stamp,
@@ -1312,6 +1362,7 @@ mod tests {
         assert_eq!(
             declared.platform_check,
             PlatformCheck {
+                generic_cpu: false,
                 cargo_workspaces: vec!["tools".into()],
                 bun: true,
                 setup: Some("./bin/ci-install --frozen-lockfile".into()),
@@ -1333,6 +1384,7 @@ mod tests {
         assert_eq!(
             declared.platform_check,
             PlatformCheck {
+                generic_cpu: false,
                 cargo_workspaces: vec!["tools".into(), "packages/cli".into()],
                 bun: true,
                 setup: Some("./bin/ci-install --frozen-lockfile".into()),
@@ -1361,6 +1413,7 @@ mod tests {
         assert_eq!(
             declared.platform_check,
             PlatformCheck {
+                generic_cpu: false,
                 cargo_workspaces: vec![".".into()],
                 bun: false,
                 setup: None,
@@ -1579,8 +1632,10 @@ mod tests {
         assert_eq!(
             declared.ci,
             Some(CiDeclaration {
+                generic_cpu: false,
                 record_only_skip: false,
                 skip_docs_only_push: false,
+                file_name_check: false,
                 rust: Some(RustCi {
                     workspaces: vec!["tools".into(), "packages/cli".into()],
                     test_runner: "cargo".into(),

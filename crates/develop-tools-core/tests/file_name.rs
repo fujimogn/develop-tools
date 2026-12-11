@@ -1,5 +1,6 @@
 use std::{
     fs,
+    os::unix::fs::PermissionsExt,
     path::Path,
     process::{Command, Output},
 };
@@ -24,6 +25,229 @@ fn cli(root: &Path, args: &[&str]) -> Output {
         .args(args)
         .output()
         .unwrap()
+}
+
+#[test]
+fn versioned_markdown_requires_a_declared_direct_parent_in_the_index() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    git(root, &["init", "-q"]);
+    let manifest = ".config/develop-tools.json";
+    let allowed = "docs/releases/12.3.004.md";
+    let violations = [
+        "docs/releases/1.2.md",
+        "docs/releases/1.2.3.4.md",
+        "docs/releases/1..3.md",
+        "docs/releases/v1.2.3.md",
+        "docs/releases/1.2.3-rc.md",
+        "docs/releases/１.2.3.md",
+        "docs/releases/1.2.3.MD",
+        "docs/releases/1.2.3.json",
+        "docs/releases/Bad_Name.md",
+        "docs/releases/archive/1.2.3.md",
+        "docs/releases-extra/1.2.3.md",
+    ];
+    write(root, manifest, "{}");
+    for path in [allowed, "docs/releases/release-notes.md"]
+        .into_iter()
+        .chain(violations)
+    {
+        write(root, path, "fixture");
+    }
+    git(root, &["add", "."]);
+    write(
+        root,
+        manifest,
+        r#"{"fileNames":{"versionedMarkdownDirectories":["docs/releases"]}}"#,
+    );
+    for (stage_declaration, expected_allowed) in [(false, false), (true, true)] {
+        if stage_declaration {
+            git(root, &["add", "--", manifest]);
+        }
+        for mode in ["--staged", "--tracked"] {
+            let output = cli(root, &["check", mode, "--json"]);
+            assert_eq!(output.status.code(), Some(1), "{mode}: {output:?}");
+            let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+            let actual: std::collections::BTreeSet<_> = result["violations"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|entry| entry["path"].as_str().unwrap())
+                .collect();
+            let expected: std::collections::BTreeSet<_> = violations
+                .into_iter()
+                .chain((!expected_allowed).then_some(allowed))
+                .collect();
+            assert_eq!(actual, expected, "{mode}");
+        }
+    }
+}
+
+#[test]
+fn versioned_markdown_rejects_invalid_directory_declarations() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    git(root, &["init", "-q"]);
+    write(root, "docs/file.md", "fixture");
+    git(root, &["add", "."]);
+    git(
+        root,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.test",
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "commit",
+            "-qm",
+            "fixture",
+        ],
+    );
+    let manifest = ".config/develop-tools.json";
+    for directories in [
+        serde_json::json!("docs/releases"),
+        serde_json::json!([false]),
+        serde_json::json!([""]),
+        serde_json::json!(["."]),
+        serde_json::json!(["../releases"]),
+        serde_json::json!(["/docs/releases"]),
+        serde_json::json!(["docs/releases/"]),
+        serde_json::json!(["docs/*"]),
+        serde_json::json!(["docs/file.md"]),
+    ] {
+        let declaration = serde_json::json!({
+            "fileNames": {"versionedMarkdownDirectories": directories}
+        });
+        write(root, manifest, &declaration.to_string());
+        git(root, &["add", "--", manifest]);
+        for mode in ["--staged", "--tracked"] {
+            let output = cli(root, &["check", mode]);
+            assert_eq!(
+                output.status.code(),
+                Some(2),
+                "{mode}: {directories}: {output:?}"
+            );
+            assert!(
+                String::from_utf8_lossy(&output.stderr).contains("versionedMarkdownDirectories"),
+                "{output:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn path_only_commit_checks_the_temporary_index_from_git() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source");
+    let root = dir.path().join("linked");
+    fs::create_dir(&source).unwrap();
+    git(&source, &["init", "-q"]);
+    let commit_config = [
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.test",
+        "-c",
+        "commit.gpgsign=false",
+    ];
+    git(
+        &source,
+        &[
+            commit_config.as_slice(),
+            &[
+                "-c",
+                "core.hooksPath=/dev/null",
+                "commit",
+                "--allow-empty",
+                "-qm",
+                "fixture",
+            ],
+        ]
+        .concat(),
+    );
+    git(
+        &source,
+        &["worktree", "add", "-q", "--detach", root.to_str().unwrap()],
+    );
+
+    let violation = "Bad_Name.md";
+    write(&root, violation, "fixture");
+    git(&root, &["add", "-N", "--", violation]);
+    assert_eq!(cli(&root, &["check", "--staged"]).status.code(), Some(0));
+
+    // Record the actual CLI exit and stop the fixture commit even on regression.
+    let hook = dir.path().join("hooks/pre-commit");
+    write(
+        dir.path(),
+        "hooks/pre-commit",
+        r#"#!/bin/sh
+test -n "$GIT_INDEX_FILE" || exit 96
+"$NAMING_CLI" file-name check --staged --json > "$NAMING_OUT"
+check_exit=$?
+printf '%s\n' "$check_exit" > "$NAMING_EXIT"
+test "$check_exit" != 0 || exit 97
+exit "$check_exit"
+"#,
+    );
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    let check_output = dir.path().join("naming.json");
+    let check_exit = dir.path().join("naming.exit");
+    let attempt = develop_tools_core::git(&root)
+        .args(commit_config)
+        .arg("-c")
+        .arg(format!(
+            "core.hooksPath={}",
+            hook.parent().unwrap().display()
+        ))
+        .args(["commit", "-m", "path-only", "--only", "--", violation])
+        .env("NAMING_CLI", env!("CARGO_BIN_EXE_develop-tools"))
+        .env("NAMING_OUT", &check_output)
+        .env("NAMING_EXIT", &check_exit)
+        .output()
+        .unwrap();
+    assert_eq!(attempt.status.code(), Some(1), "{attempt:?}");
+    assert_eq!(fs::read_to_string(check_exit).unwrap(), "1\n");
+    let path_only: serde_json::Value =
+        serde_json::from_slice(&fs::read(check_output).unwrap()).unwrap();
+    assert_eq!(
+        path_only["violations"],
+        serde_json::json!([{ "path": violation, "rule": "markdown" }])
+    );
+
+    git(&root, &["add", "--", violation]);
+    for mode in ["--staged", "--tracked"] {
+        let output = cli(&root, &["check", mode, "--json"]);
+        assert_eq!(output.status.code(), Some(1), "{mode}: {output:?}");
+        let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(result["violations"], path_only["violations"]);
+    }
+}
+
+#[test]
+fn rejects_an_inherited_index_from_another_repository() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("repo");
+    let other = dir.path().join("other");
+    for repo in [&root, &other] {
+        fs::create_dir(repo).unwrap();
+        git(repo, &["init", "-q"]);
+        write(repo, "good-name.md", "fixture");
+        git(repo, &["add", "--", "good-name.md"]);
+    }
+
+    let mut command = Command::new(env!("CARGO_BIN_EXE_develop-tools"));
+    develop_tools_core::strip_git_env(&mut command);
+    let output = command
+        .current_dir(&root)
+        .env("GIT_INDEX_FILE", other.join(".git/index"))
+        .args(["file-name", "check", "--staged"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("GIT_INDEX_FILE"));
 }
 
 #[test]

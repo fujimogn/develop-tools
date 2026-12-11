@@ -247,6 +247,7 @@ where
             Err(ci_runs::out_of_time(saw_run, &pending))
         }
         Err(WaitError::List(err)) => Err(cannot_read_ci(err)),
+        Err(WaitError::Selection(err)) => Err(err),
     }
 }
 

@@ -61,10 +61,14 @@ mode=$RELEASE_CHECK_TEST_GH_MODE
 
 dispatched=0
 lists=0
+total_lists=0
 while IFS= read -r line; do
   case "$line" in
     "gh workflow run "*) dispatched=1 ;;
-    "gh run list "*) [ "$dispatched" = 1 ] && lists=$((lists + 1)) ;;
+    "gh run list "*)
+      total_lists=$((total_lists + 1))
+      [ "$dispatched" = 1 ] && lists=$((lists + 1))
+      ;;
   esac
 done < "$log"
 
@@ -95,6 +99,10 @@ case "$1 ${2-}" in
     exit 0
     ;;
   "run view")
+    if [ "$mode" = mini ]; then
+      printf '{"jobs":[{"databaseId":902,"name":"platform (linux)","status":"completed","conclusion":"success","url":"https://github.com/o/r/actions/runs/22/job/902"},{"databaseId":903,"name":"platform (macos)","status":"queued","conclusion":null,"url":"https://github.com/o/r/actions/runs/22/job/903"}]}\n'
+      exit 0
+    fi
     printf '{"jobs":[{"conclusion":"success","databaseId":901,"name":"prepare","status":"completed","url":"https://github.com/o/r/actions/runs/%s/job/901"},{"conclusion":"success","databaseId":902,"name":"ci / platform (linux)","status":"completed","url":"https://github.com/o/r/actions/runs/%s/job/902"},{"conclusion":"success","databaseId":903,"name":"ci / platform (macos)","status":"completed","url":"https://github.com/o/r/actions/runs/%s/job/903"}]}\n' "$3" "$3" "$3"
     exit 0
     ;;
@@ -106,6 +114,8 @@ case "$1 ${2-}" in
 esac
 
 case "$mode:$dispatched" in
+  mini:0) printf '[]\n' ;;
+  mini:1) printf '[%s]\n' "$(run 22 CI in_progress null)" ;;
   retry:0) printf '[%s]\n' "$(run 21 CI completed failure)" ;;
   retry:1) printf '[%s,%s]\n' "$(run 21 CI completed failure)" "$(run 22 CI completed success)" ;;
   regress:0) printf '[%s]\n' "$(run 21 CI completed success)" ;;
@@ -118,7 +128,41 @@ case "$mode:$dispatched" in
       *) printf '[%s,%s]\n' "$(run 21 CI completed failure)" "$(run 22 CI completed success)" ;;
     esac
     ;;
-  never:*) printf '[%s]\n' "$(run 21 CI completed success)" ;;
+  existing-pending:*)
+    if [ "$total_lists" -lt 3 ]; then
+      printf '[%s]\n' "$(run 21 CI in_progress null)"
+    else
+      printf '[%s]\n' "$(run 21 CI completed success)"
+    fi
+    ;;
+  existing-two:*) printf '[%s,%s]\n' "$(run 22 CI completed success)" "$(run 21 CI completed success)" ;;
+  latest-failure:0) printf '[%s,%s]\n' "$(run 21 CI completed success)" "$(run 22 CI completed failure)" ;;
+  latest-failure:1) printf '[%s,%s,%s]\n' "$(run 21 CI completed success)" "$(run 23 CI completed success)" "$(run 22 CI completed failure)" ;;
+  moved-resume:*)
+    if [ "$total_lists" = 2 ]; then
+      next=$(git commit-tree "HEAD^{tree}" -p HEAD -m moved)
+      git push -q origin "$next:refs/heads/develop"
+    fi
+    printf '[%s]\n' "$(run 21 CI completed success)"
+    ;;
+  dispatched-changed:0) printf '[]\n' ;;
+  dispatched-changed:1)
+    if [ "$lists" = 1 ]; then
+      printf '[%s]\n' "$(run 22 CI in_progress null)"
+    else
+      printf '[%s]\n' "$(run 23 CI completed success)"
+    fi
+    ;;
+  existing-changed:*)
+    if [ "$total_lists" = 1 ]; then
+      printf '[%s]\n' "$(run 21 CI in_progress null)"
+    else
+      printf '[%s]\n' "$(run 22 CI completed success)"
+    fi
+    ;;
+  cancelled:0) printf '[%s]\n' "$(run 21 CI completed cancelled)" ;;
+  cancelled:1) printf '[%s,%s]\n' "$(run 21 CI completed cancelled)" "$(run 22 CI completed success)" ;;
+  never:*) printf '[%s]\n' "$(run 21 CI completed failure)" ;;
   two:0) printf '[]\n' ;;
   main:0) printf '[]\n' ;;
   main:1) printf '[%s,%s]\n' "$(run 22 CI completed success)" "$(run 23 CI completed success main)" ;;
@@ -179,10 +223,14 @@ fn setup(manifest: &str) -> Repo {
 }
 
 fn run_check(repo: &Repo, mode: &str) -> Output {
+    run_cli(repo, mode, "check")
+}
+
+fn run_cli(repo: &Repo, mode: &str, action: &str) -> Output {
     let mut command = Command::new(env!("CARGO_BIN_EXE_release"));
     develop_tools_core::strip_git_env(&mut command);
     command
-        .arg("check")
+        .arg(action)
         .current_dir(&repo.root)
         .env("PATH", &repo.path)
         .env("HOME", home(repo))
@@ -308,14 +356,140 @@ fn release_check_judges_only_the_run_it_dispatched_after_a_failed_run_on_the_sam
 }
 
 #[test]
-fn release_check_fails_on_the_new_run_even_when_an_earlier_run_succeeded() {
-    let repo = setup(DECLARED);
-    let output = run_check(&repo, "regress");
-    let stderr = text(&output.stderr);
-    assert!(!output.status.success());
-    assert!(stderr.contains("#22"), "{stderr}");
-    assert!(stderr.contains("conclusion=failure"), "{stderr}");
-    assert!(!stderr.contains("#21"), "{stderr}");
+fn release_check_reuses_a_successful_run_without_dispatching() {
+    let (result, _slept, repo) = run_with_clock("regress");
+    assert!(result.is_ok(), "{result:?}");
+    let lines = log_lines(&repo);
+    assert!(
+        lines
+            .iter()
+            .any(|line| line == "gh run view 21 --json jobs"),
+        "{lines:?}"
+    );
+    assert!(
+        !lines.iter().any(|line| line.starts_with("gh workflow run")),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn release_check_waits_for_an_existing_run_without_dispatching() {
+    let (result, slept, repo) = run_with_clock("existing-pending");
+    assert!(result.is_ok(), "{result:?}");
+    assert!(slept > std::time::Duration::ZERO);
+    let lines = log_lines(&repo);
+    assert!(
+        lines
+            .iter()
+            .any(|line| line == "gh run view 21 --json jobs"),
+        "{lines:?}"
+    );
+    assert!(
+        !lines.iter().any(|line| line.starts_with("gh workflow run")),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn release_check_reuses_the_latest_of_two_successful_runs() {
+    let (result, _slept, repo) = run_with_clock("existing-two");
+    assert!(result.is_ok(), "{result:?}");
+    let lines = log_lines(&repo);
+    assert!(
+        lines
+            .iter()
+            .any(|line| line == "gh run view 22 --json jobs"),
+        "{lines:?}"
+    );
+    assert!(!lines.iter().any(|line| line == "gh run view 21 --json jobs"
+        || line.starts_with("gh workflow run")), "{lines:?}");
+}
+
+#[test]
+fn release_check_dispatches_again_when_the_latest_run_failed_after_a_success() {
+    let (result, _slept, repo) = run_with_clock("latest-failure");
+    assert!(result.is_ok(), "{result:?}");
+    let lines = log_lines(&repo);
+    assert_eq!(
+        lines
+            .iter()
+            .filter(|line| line.starts_with("gh workflow run"))
+            .count(),
+        1,
+        "{lines:?}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|line| line == "gh run view 23 --json jobs"),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn release_check_stops_when_the_branch_moves_while_resuming() {
+    let (result, _slept, repo) = run_with_clock("moved-resume");
+    let err = result.expect_err("統合先が動いたら成功を採用しない");
+    assert!(err.contains("動きました"), "{err}");
+    let lines = log_lines(&repo);
+    assert!(
+        !lines
+            .iter()
+            .any(|line| line.starts_with("gh workflow run") || line.starts_with("gh run view")),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn release_check_does_not_switch_run_ids_after_dispatch() {
+    let (result, _slept, repo) = run_with_clock("dispatched-changed");
+    let err = result.expect_err("先に見えた run を別の ID にすり替えない");
+    assert!(
+        err.contains("特定できません") && err.contains("#22") && err.contains("#23"),
+        "{err}"
+    );
+    let lines = log_lines(&repo);
+    assert!(
+        !lines.iter().any(|line| line.starts_with("gh run view")),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn release_check_does_not_switch_to_a_different_run_while_resuming() {
+    let (result, slept, repo) = run_with_clock("existing-changed");
+    let err = result.expect_err("再開時は別の run にすり替えない");
+    assert!(
+        err.contains("特定できません") && err.contains("#21") && err.contains("#22"),
+        "{err}"
+    );
+    assert_eq!(slept, std::time::Duration::ZERO);
+    let lines = log_lines(&repo);
+    assert!(
+        !lines.iter().any(|line| line.starts_with("gh workflow run")),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn release_check_dispatches_again_when_the_only_run_was_cancelled() {
+    let (result, _slept, repo) = run_with_clock("cancelled");
+    assert!(result.is_ok(), "{result:?}");
+    let lines = log_lines(&repo);
+    assert_eq!(
+        lines
+            .iter()
+            .filter(|line| line.starts_with("gh workflow run"))
+            .count(),
+        1,
+        "{lines:?}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|line| line == "gh run view 22 --json jobs"),
+        "{lines:?}"
+    );
 }
 
 #[test]
@@ -529,4 +703,160 @@ fn release_check_refuses_an_ai_declaration_without_audience() {
     assert!(!output.status.success());
     assert!(stderr.contains("release.notes.audience"), "{stderr}");
     assert!(log_lines(&repo).is_empty(), "{:?}", log_lines(&repo));
+}
+
+#[test]
+fn mini_preflight_requires_ssh_success_even_when_github_is_green() {
+    let repo = setup(&DECLARED.replace(
+        r#""preflightWorkflow":"ci.yml""#,
+        r#""preflightWorkflow":"ci.yml","macosPreflight":"mini""#,
+    ));
+    let bare = git(&repo.root, &["remote", "get-url", "origin"]);
+    git(
+        &repo.root,
+        &[
+            "config",
+            &format!("url.{bare}.insteadOf"),
+            "https://github.com/o/r",
+        ],
+    );
+    git(
+        &repo.root,
+        &["remote", "set-url", "origin", "https://github.com/o/r"],
+    );
+    write_executable(
+        &repo.path.join("ssh"),
+        "#!/bin/sh\nprintf 'ssh %s\n' \"$*\" >> \"$RELEASE_CHECK_TEST_LOG\"\n/bin/cat >/dev/null\nexit 42\n",
+    );
+    let output = run_check(&repo, "retry");
+    assert!(!output.status.success(), "{}", text(&output.stdout));
+    assert!(
+        log_lines(&repo)
+            .iter()
+            .any(|line| line.starts_with("ssh ") && line.contains(&repo.head))
+    );
+    let result = std::fs::read_to_string(
+        repo.root
+            .join(".git")
+            .join(format!("release-mini-macos/{}.json", repo.head)),
+    )
+    .unwrap();
+    assert!(result.contains("failed"), "{result}");
+}
+
+#[test]
+fn mini_preflight_record_controls_bump_while_hosted_mac_is_queued() {
+    mini_preflight_record_controls_bump(false);
+}
+
+#[test]
+fn mini_preflight_generic_cpu_must_be_confirmed_for_the_fixed_sha() {
+    mini_preflight_record_controls_bump(true);
+}
+
+fn mini_preflight_record_controls_bump(generic_cpu: bool) {
+    let mut manifest = DECLARED.replace(
+        r#""preflightWorkflow":"ci.yml""#,
+        r#""preflightWorkflow":"ci.yml","macosPreflight":"mini","versionFiles":[{"path":"package.json","kind":"package-json"}]"#,
+    );
+    if generic_cpu {
+        manifest = manifest.replace(
+            r#""release":"#,
+            r#""platformCheck":{"cpu":"generic"},"release":"#,
+        );
+    }
+    let mut repo = setup(&manifest);
+    let bare = git(&repo.root, &["remote", "get-url", "origin"]);
+    git(
+        &repo.root,
+        &[
+            "config",
+            &format!("url.{bare}.insteadOf"),
+            "https://github.com/o/r",
+        ],
+    );
+    git(
+        &repo.root,
+        &["remote", "set-url", "origin", "https://github.com/o/r"],
+    );
+    std::fs::write(repo.root.join("package.json"), "{\"version\":\"1.2.3\"}\n").unwrap();
+    git(&repo.root, &["add", "package.json"]);
+    git(&repo.root, &["commit", "-qm", "declare version"]);
+    git(&repo.root, &["branch", "-f", "main"]);
+    git(&repo.root, &["push", "-q", "origin", "main", "develop"]);
+    repo.head = git(&repo.root, &["rev-parse", "HEAD"]);
+    write_executable(
+        &repo.path.join("ssh"),
+        r#"#!/bin/sh
+for last do :; done
+/bin/cat >/dev/null
+sha=${last##* }
+printf '{"repo":"o/r","sha":"%s","os":"macos","target":"aarch64-apple-darwin","cargo_flags":{"CARGO_ENCODED_RUSTFLAGS":"","RUSTFLAGS":"","CARGO_ENCODED_RUSTDOCFLAGS":"","RUSTDOCFLAGS":""},"stages":[
+{"workspace":".","name":"clippy","exit":0,"count":1,"seconds":5},
+{"workspace":".","name":"build","exit":0,"count":1,"seconds":6},
+{"workspace":".","name":"nextest","exit":0,"count":10,"seconds":1},
+{"workspace":".","name":"doc","exit":0,"count":2,"seconds":1}]}' "$sha"
+"#,
+    );
+    if generic_cpu {
+        let rejected = run_check(&repo, "mini");
+        assert!(
+            !rejected.status.success(),
+            "generic CPU requires an explicit mini record"
+        );
+        let ssh = repo.path.join("ssh");
+        let script = std::fs::read_to_string(&ssh).unwrap();
+        write_executable(
+            &ssh,
+            &script.replace(r#""os":"macos""#, r#""os":"macos","cpu":"generic""#),
+        );
+        std::fs::write(&repo.log, "").unwrap();
+    }
+    let checked = run_check(&repo, "mini");
+    assert!(checked.status.success(), "{}", text(&checked.stderr));
+    let record = repo
+        .root
+        .join(".git")
+        .join(format!("release-mini-macos/{}.json", repo.head));
+    let success = std::fs::read_to_string(&record).unwrap();
+    let original: serde_json::Value = serde_json::from_str(&success).unwrap();
+    let mut wrong_cpu = original.clone();
+    if generic_cpu {
+        wrong_cpu["result"]["cpu"] = serde_json::Value::Null;
+    } else {
+        wrong_cpu["result"]["cpu"] = "generic".into();
+    }
+    let mut host_flags = original.clone();
+    host_flags["result"]["cargo_flags"]["RUSTFLAGS"] = "-C target-cpu=native".into();
+    let mut missing_flags = original;
+    missing_flags["result"]
+        .as_object_mut()
+        .unwrap()
+        .remove("cargo_flags");
+    for invalid in [
+        success.replace("aarch64-apple-darwin", "x86_64-apple-darwin"),
+        host_flags.to_string(),
+        missing_flags.to_string(),
+        wrong_cpu.to_string(),
+    ] {
+        std::fs::write(&record, invalid).unwrap();
+        let rejected = run_cli(&repo, "mini", "patch");
+        assert!(!rejected.status.success());
+        assert!(
+            text(&rejected.stderr).contains("mini macOS 成功記録"),
+            "{}",
+            text(&rejected.stderr)
+        );
+        assert_eq!(git(&repo.root, &["rev-parse", "HEAD"]), repo.head);
+        assert!(git(&repo.root, &["tag", "--list"]).is_empty());
+        assert!(
+            std::fs::read_to_string(repo.root.join("package.json"))
+                .unwrap()
+                .contains("1.2.3")
+        );
+    }
+    std::fs::write(&record, success).unwrap();
+    let output = run_cli(&repo, "mini", "patch");
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert_eq!(git(&repo.root, &["tag", "--points-at", "HEAD"]), "v1.2.4");
 }

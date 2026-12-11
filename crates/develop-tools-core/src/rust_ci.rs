@@ -17,6 +17,24 @@ const NEXTEST_INSTALL: &str =
 const NEXTEST_VERSION: &str = "0.9.152";
 const TOOLCHAIN_CACHE: &str = "55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0";
 
+/// Environment shared by the Cargo launchers for an opted-in repository.
+pub const GENERIC_CARGO_CPU_ENV: &str = "unset RUSTFLAGS\nexport CARGO_ENCODED_RUSTFLAGS=''";
+
+/// Start subsequent Bash steps with the fixed Cargo environment, including repo extra steps.
+pub fn push_generic_cpu_step(out: &mut String) {
+    out.push_str("      - name: Set generic Cargo CPU\n        shell: bash\n        run: |\n");
+    out.push_str("          cargo_cpu_env=\"$RUNNER_TEMP/develop-cargo-cpu.env\"\n");
+    out.push_str("          cat > \"$cargo_cpu_env\" <<'CARGO_CPU_ENV'\n");
+    for line in GENERIC_CARGO_CPU_ENV.lines() {
+        out.push_str("          ");
+        out.push_str(line);
+        out.push('\n');
+    }
+    out.push_str(
+        "          CARGO_CPU_ENV\n          printf 'BASH_ENV=%s\\n' \"$cargo_cpu_env\" >> \"$GITHUB_ENV\"\n          printf '%s\\n' 'cpu=generic' >&2\n",
+    );
+}
+
 /// Render the Rust-specific steps after checkout and any Bun setup.
 pub fn push_steps(out: &mut String, rust: &RustCi, job: Option<&RustCiJob>) {
     if rust.runner_disk_headroom {

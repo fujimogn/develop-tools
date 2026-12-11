@@ -1,4 +1,4 @@
-# <!-- BEGIN develop-tools:ci-develop:standard v1 sha256=f511c738ae4c029aaad7d514f5dd0e15b4d469bcee57124f9a2d404e579dddc4 -->
+# <!-- BEGIN develop-tools:ci-develop:standard v1 sha256=a64ce5c975e8080f18c61e29b15c8bf5eb4742837f7fa86b57c1b7e9c490833d -->
 name: CI (develop)
 
 # develop の push と PR で走らせる軽い CI の標準の区画。develop-sync が .config/develop-tools.json の ci 宣言から作る。
@@ -22,6 +22,7 @@ concurrency:
 jobs:
   common:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -84,6 +85,7 @@ jobs:
 
   scope:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       light: ${{ steps.publish.outputs.light }}
     steps:
@@ -123,6 +125,7 @@ jobs:
     needs: [scope]
     if: ${{ !cancelled() && !(github.event_name == 'push' && toJSON(github.event.forced) == 'false' && needs.scope.result == 'success' && needs.scope.outputs.light == 'true') }}
     runs-on: ubuntu-latest
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

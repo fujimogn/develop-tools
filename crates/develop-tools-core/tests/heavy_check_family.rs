@@ -448,15 +448,19 @@ fn injected_clock_escalates_at_five_seconds() {
 #[test]
 fn normal_128_plus_exit_codes_do_not_start_stop_budget() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-    for (mode, code) in [("exit130", 130), ("exit137", 137)] {
-        let root = Fixture::new();
-        let home = support::directory(&root.path().join("account"));
-        let mut first = Runner::start(&home, mode);
+    let root = Fixture::new();
+    let cases = [("exit130", 130), ("exit137", 137)].map(|(mode, code)| {
+        let home = support::directory(&root.path().join(mode));
+        let first = Runner::start(&home, mode);
         first.until("descendant:");
         first.until("primary-exited");
-        let mut next = Runner::start(&home, "short");
+        let next = Runner::start(&home, "short");
         next.until("queued:");
-        std::thread::sleep(Duration::from_millis(5500));
+        (first, next, code)
+    });
+    // The accounts have independent queues. Observe both beyond the full stop budget.
+    std::thread::sleep(Duration::from_millis(5500));
+    for (mut first, mut next, code) in cases {
         first.alive();
         next.alive();
         assert!(

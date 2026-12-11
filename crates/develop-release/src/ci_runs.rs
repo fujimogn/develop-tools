@@ -57,6 +57,7 @@ pub enum ListError {
 
 pub enum WaitError {
     List(ListError),
+    Selection(String),
     /// 上限の時間内に、絞り込みに当たる run が完了しなかった（現れなかった場合を含む）。
     Timeout {
         saw_run: bool,
@@ -126,15 +127,45 @@ where
     N: FnMut() -> Duration,
     S: FnMut(Duration),
 {
+    wait_for_runs_until(
+        root,
+        filter,
+        now,
+        sleep,
+        |_| Ok(()),
+        |run| Ok(!is_pending(run)),
+    )
+}
+
+pub(crate) fn wait_for_runs_until<N, S, V, F>(
+    root: &Path,
+    filter: &RunFilter,
+    now: &mut N,
+    sleep: &mut S,
+    mut validate: V,
+    mut settled: F,
+) -> Result<Vec<Run>, WaitError>
+where
+    N: FnMut() -> Duration,
+    S: FnMut(Duration),
+    V: FnMut(&[Run]) -> Result<(), String>,
+    F: FnMut(&Run) -> Result<bool, ListError>,
+{
     let mut previous: Option<Vec<(u64, String, Option<String>)>> = None;
     let mut saw_run = false;
     let mut last_pending = Vec::new();
     loop {
         let runs = list_runs(root, filter).map_err(WaitError::List)?;
+        validate(&runs).map_err(WaitError::Selection)?;
         if !runs.is_empty() {
             saw_run = true;
         }
-        let pending: Vec<Run> = runs.iter().filter(|run| is_pending(run)).cloned().collect();
+        let mut pending = Vec::new();
+        for run in &runs {
+            if !settled(run).map_err(WaitError::List)? {
+                pending.push(run.clone());
+            }
+        }
         if !runs.is_empty() && pending.is_empty() {
             let signature = signature_of(&runs);
             if previous.as_ref() == Some(&signature) {
@@ -203,7 +234,7 @@ pub fn decide(runs: &[Run]) -> Result<(), String> {
     }
 }
 
-fn is_pending(run: &Run) -> bool {
+pub(crate) fn is_pending(run: &Run) -> bool {
     matches!(
         run.status.as_str(),
         "queued" | "in_progress" | "requested" | "waiting" | "pending" | "action_required" | ""

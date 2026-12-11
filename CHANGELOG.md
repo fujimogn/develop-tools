@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.33] - 2026-12-12
+
+### Added
+
+- Allow repositories to set `release.macosPreflight` to `"mini"` for macOS release checks. `release check` records the result for the exact commit, and the version bump requires that record alongside any required GitHub jobs. GitHub remains the default.
+- Recognize the optional `platformCheck.cpu: "generic"` declaration for reproducible Cargo checks, and require the matching CPU policy in mini macOS preflight results for the exact release commit.
+- Recognize the optional `ci.fileNameCheck` declaration for running naming checks in an existing common CI job.
+- Allow names such as `1.2.3.md` directly inside directories listed in `fileNames.versionedMarkdownDirectories`.
+
+### Changed
+
+- Limit resident-document annotations to the supported agent profiles.
+
+### Fixed
+
+- Check Git’s temporary index during path-only commits so pre-commit catches naming violations in the selected paths.
+- Resume release checks from the latest eligible run for the same commit.
+
 ## [0.6.32] - 2026-12-10
 
 ### Changed

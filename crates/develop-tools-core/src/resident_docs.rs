@@ -34,26 +34,6 @@ pub const RULES: &[AgentRule] = &[
         expand_imports: false,
     },
     AgentRule {
-        name: "Grok",
-        global_docs: &[".grok/AGENTS.md", ".claude/CLAUDE.md"],
-        chain_docs: &[],
-        local_docs: &["AGENTS.md", "CLAUDE.md"],
-        rule_dirs: &[".claude/rules"],
-        global_skill_dirs: &[".grok/skills"],
-        local_skill_dirs: &[".grok/skills"],
-        expand_imports: false,
-    },
-    AgentRule {
-        name: "Kimi",
-        global_docs: &[],
-        chain_docs: &[],
-        local_docs: &["AGENTS.md", ".kimi-code/AGENTS.md"],
-        rule_dirs: &[],
-        global_skill_dirs: &[".kimi-code/skills", ".agents/skills"],
-        local_skill_dirs: &[".kimi-code/skills", ".agents/skills"],
-        expand_imports: false,
-    },
-    AgentRule {
         name: "agy",
         global_docs: &[
             ".gemini/AGENTS.md",

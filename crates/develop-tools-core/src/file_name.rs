@@ -1,3 +1,4 @@
+use crate::develop_tools_manifest::VERSIONED_MARKDOWN_DIRECTORIES;
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -167,7 +168,12 @@ fn localized_name(stem: &str, base: &str) -> bool {
 }
 
 impl Rule<'_> {
-    fn accepts_file(&self, path: &Path, stem: &str) -> bool {
+    fn accepts_file(
+        &self,
+        path: &Path,
+        stem: &str,
+        versioned_markdown_directories: &BTreeSet<PathBuf>,
+    ) -> bool {
         let plain = |name| self.case.accepts(name, false);
         let parent = path.parent().unwrap_or_else(|| Path::new(""));
         if self.fixed.contains(&stem) {
@@ -191,6 +197,7 @@ impl Rule<'_> {
                     || self.localized.iter().any(|base| localized_name(stem, base))
                     || dated
                     || adr
+                    || accepts_versioned_markdown(path, stem, versioned_markdown_directories)
                     || self.scoped_fixed.iter().any(|(directory, basename)| {
                         stem == *basename && parent.iter().any(|part| part == *directory)
                     })
@@ -224,8 +231,35 @@ impl Rule<'_> {
     }
 }
 
-fn git(root: &Path, args: &[impl AsRef<OsStr>]) -> Result<Vec<u8>, String> {
-    let output = crate::git(root)
+struct Repository {
+    root: PathBuf,
+    index_file: Option<PathBuf>,
+}
+
+impl Repository {
+    fn discover(cwd: &Path) -> Result<Self, String> {
+        let index_file = env::var_os("GIT_INDEX_FILE");
+        let root = git_path(cwd, "--show-toplevel")?;
+        let index_file = index_file
+            .map(|index| validate_index_file(cwd, &root, Path::new(&index)))
+            .transpose()?;
+        Ok(Self { root, index_file })
+    }
+
+    fn git(&self, args: &[impl AsRef<OsStr>]) -> Result<Vec<u8>, String> {
+        let mut command = crate::git(&self.root);
+        if let Some(index) = &self.index_file {
+            command.env("GIT_INDEX_FILE", index);
+        }
+        git_output(command, args)
+    }
+}
+
+fn git_output(
+    mut command: std::process::Command,
+    args: &[impl AsRef<OsStr>],
+) -> Result<Vec<u8>, String> {
+    let output = command
         .args(args)
         .output()
         .map_err(|error| error.to_string())?;
@@ -238,6 +272,35 @@ fn git(root: &Path, args: &[impl AsRef<OsStr>]) -> Result<Vec<u8>, String> {
         ));
     }
     Ok(output.stdout)
+}
+
+fn git_path(cwd: &Path, option: &str) -> Result<PathBuf, String> {
+    let bytes = git_output(crate::git(cwd), &["rev-parse", option])?;
+    let path = bytes.strip_suffix(b"\n").unwrap_or(&bytes);
+    Ok(PathBuf::from(OsStr::from_bytes(path)))
+}
+
+fn validate_index_file(cwd: &Path, root: &Path, index: &Path) -> Result<PathBuf, String> {
+    let resolved = cwd.join(index).canonicalize().map_err(|error| {
+        format!(
+            "GIT_INDEX_FILE を読み取れません: {}: {error}",
+            index.display()
+        )
+    })?;
+    let git_dir = git_path(root, "--absolute-git-dir")?;
+    let git_dir = git_dir.canonicalize().map_err(|error| {
+        format!(
+            "Git ディレクトリを確認できません: {}: {error}",
+            git_dir.display()
+        )
+    })?;
+    if !resolved.is_file() || !resolved.starts_with(git_dir) {
+        return Err(format!(
+            "GIT_INDEX_FILE は現在の worktree の Git ディレクトリ配下の通常ファイルを指定してください: {}",
+            index.display()
+        ));
+    }
+    Ok(resolved)
 }
 
 fn nul_paths(bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
@@ -267,10 +330,10 @@ fn index_paths(bytes: &[u8], regular_only: bool) -> Result<BTreeSet<&Path>, Stri
     })
 }
 
-fn index_blob(root: &Path, path: &Path) -> Result<Vec<u8>, String> {
+fn index_blob(repo: &Repository, path: &Path) -> Result<Vec<u8>, String> {
     let mut name = OsString::from(":");
     name.push(path);
-    git(root, &[OsStr::new("show"), name.as_os_str()])
+    repo.git(&[OsStr::new("show"), name.as_os_str()])
 }
 
 fn display_path(path: &Path) -> String {
@@ -282,17 +345,18 @@ fn display_path(path: &Path) -> String {
 
 struct Settings {
     enabled: BTreeSet<String>,
-    excluded_directories: Vec<PathBuf>,
+    excluded_directories: BTreeSet<PathBuf>,
+    versioned_markdown_directories: BTreeSet<PathBuf>,
 }
 
 fn settings(
-    root: &Path,
+    repo: &Repository,
     index: &BTreeSet<&Path>,
     rules: &[Rule<'_>],
     staged: bool,
 ) -> Result<Settings, String> {
     let document = if index.contains(Path::new(MANIFEST)) {
-        let bytes = index_blob(root, Path::new(MANIFEST))?;
+        let bytes = index_blob(repo, Path::new(MANIFEST))?;
         serde_json::from_slice::<Value>(&bytes).map_err(|error| format!("{MANIFEST}: {error}"))?
     } else {
         Value::Null
@@ -313,7 +377,39 @@ fn settings(
             return Err(format!("未定義の命名規則です: {id}"));
         }
     }
-    let excluded = strings(settings, EXCLUDED_DIRECTORIES)?
+    Ok(Settings {
+        enabled: enabled.into_iter().map(str::to_owned).collect(),
+        excluded_directories: declared_directories(
+            repo,
+            index,
+            settings,
+            EXCLUDED_DIRECTORIES,
+            staged,
+        )?,
+        versioned_markdown_directories: declared_directories(
+            repo,
+            index,
+            settings,
+            VERSIONED_MARKDOWN_DIRECTORIES,
+            staged,
+        )?,
+    })
+}
+
+fn declared_directories(
+    repo: &Repository,
+    index: &BTreeSet<&Path>,
+    settings: &Value,
+    key: &str,
+    staged: bool,
+) -> Result<BTreeSet<PathBuf>, String> {
+    let invalid = |path: &Path| {
+        format!(
+            "{FILE_NAMES}.{key} は repo 相対のディレクトリで指定してください: {}",
+            path.display()
+        )
+    };
+    let directories = strings(settings, key)?
         .into_iter()
         .map(|name| {
             let path = Path::new(name);
@@ -327,48 +423,54 @@ fn settings(
                 .all(|part| matches!(part, Component::Normal(_)))
                 || index.contains(path)
             {
-                return Err(format!(
-                    "生成ディレクトリは repo 相対のディレクトリで指定してください: {name}"
-                ));
+                return Err(invalid(path));
             }
             Ok(path.to_owned())
         })
-        .collect::<Result<Vec<_>, _>>()?;
-    if staged && !excluded.is_empty() {
-        // The staged inventory lists only manifests and configuration. Check exact
-        // index entries here so a file cannot masquerade as an excluded directory.
+        .collect::<Result<BTreeSet<_>, _>>()?;
+    if staged && !directories.is_empty() {
+        // The staged inventory contains only manifests and configuration.
         let args: Vec<_> = ["ls-files", "--cached", "-z", "--"]
             .into_iter()
             .map(str::to_owned)
             .chain(
-                excluded
+                directories
                     .iter()
                     .map(|path| format!(":(literal){}", path.display())),
             )
             .collect();
-        let entries = git(root, &args)?;
+        let entries = repo.git(&args)?;
         if let Some(path) = nul_paths(&entries)
             .map(|path| Path::new(OsStr::from_bytes(path)))
-            .find(|path| excluded.iter().any(|dir| dir == path))
+            .find(|path| directories.contains(*path))
         {
-            return Err(format!(
-                "除外にはディレクトリを指定してください: {}",
-                path.display()
-            ));
+            return Err(invalid(path));
         }
     }
-    Ok(Settings {
-        enabled: enabled.into_iter().map(str::to_owned).collect(),
-        excluded_directories: excluded,
-    })
+    Ok(directories)
+}
+
+fn accepts_versioned_markdown(path: &Path, stem: &str, directories: &BTreeSet<PathBuf>) -> bool {
+    if path.extension() != Some(OsStr::new("md"))
+        || !path
+            .parent()
+            .is_some_and(|parent| directories.contains(parent))
+    {
+        return false;
+    }
+    let mut parts = stem.split('.');
+    let digits = |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
+    matches!((parts.next(), parts.next(), parts.next(), parts.next()),
+        (Some(major), Some(minor), Some(patch), None)
+        if digits(major) && digits(minor) && digits(patch))
 }
 
 fn vendored_skill_directories(
-    root: &Path,
+    repo: &Repository,
     regular_index: &BTreeSet<&Path>,
 ) -> Result<Vec<PathBuf>, String> {
     let distributed = if regular_index.contains(Path::new(DISTRIBUTED_SKILLS)) {
-        let bytes = index_blob(root, Path::new(DISTRIBUTED_SKILLS))?;
+        let bytes = index_blob(repo, Path::new(DISTRIBUTED_SKILLS))?;
         let Ok(manifest) = String::from_utf8(bytes) else {
             return Ok(Vec::new());
         };
@@ -377,7 +479,7 @@ fn vendored_skill_directories(
         if !regular_index.contains(Path::new(DISTRIBUTION_LEDGER)) {
             return Ok(Vec::new());
         }
-        let ledger = index_blob(root, Path::new(DISTRIBUTION_LEDGER))?;
+        let ledger = index_blob(repo, Path::new(DISTRIBUTION_LEDGER))?;
         // 配布元の台帳は、自分自身（metaRoot）を正本の置き場として宣言している。
         let is_source = serde_json::from_slice::<Value>(&ledger).is_ok_and(|ledger| {
             ledger["metaRoot"].as_str().is_some_and(|meta| {
@@ -412,7 +514,7 @@ fn vendored_skill_directories(
         }
         let directory = Path::new(SKILLS_DIRECTORY).join(name);
         if regular_index.contains(directory.join("SKILL.md").as_path())
-            && is_upstream_provenance(&index_blob(root, provenance)?, name)
+            && is_upstream_provenance(&index_blob(repo, provenance)?, name)
         {
             directories.push(directory);
         }
@@ -468,42 +570,36 @@ struct CheckResult {
     excluded_directories: BTreeMap<PathBuf, usize>,
 }
 
-fn check(root: &Path, rules: &[Rule<'_>], staged: bool) -> Result<CheckResult, String> {
+fn check(repo: &Repository, rules: &[Rule<'_>], staged: bool) -> Result<CheckResult, String> {
     let index_bytes = if staged {
-        git(
-            root,
-            &[
-                "ls-files",
-                "--cached",
-                "--stage",
-                "-z",
-                "--",
-                "Cargo.toml",
-                ":(glob)**/Cargo.toml",
-                MANIFEST,
-                DISTRIBUTION_LEDGER,
-                DISTRIBUTED_SKILLS,
-                ":(glob).claude/skills/*/UPSTREAM.md",
-                ":(glob).claude/skills/*/SKILL.md",
-            ],
-        )?
+        repo.git(&[
+            "ls-files",
+            "--cached",
+            "--stage",
+            "-z",
+            "--",
+            "Cargo.toml",
+            ":(glob)**/Cargo.toml",
+            MANIFEST,
+            DISTRIBUTION_LEDGER,
+            DISTRIBUTED_SKILLS,
+            ":(glob).claude/skills/*/UPSTREAM.md",
+            ":(glob).claude/skills/*/SKILL.md",
+        ])?
     } else {
-        git(root, &["ls-files", "--cached", "--stage", "-z"])?
+        repo.git(&["ls-files", "--cached", "--stage", "-z"])?
     };
     let index = index_paths(&index_bytes, false)?;
     let staged_bytes;
     let candidates = if staged {
-        staged_bytes = git(
-            root,
-            &[
-                "diff",
-                "--cached",
-                "--ignore-submodules=all",
-                "--name-only",
-                "-z",
-                "--diff-filter=ACMRT",
-            ],
-        )?;
+        staged_bytes = repo.git(&[
+            "diff",
+            "--cached",
+            "--ignore-submodules=all",
+            "--name-only",
+            "-z",
+            "--diff-filter=ACMRT",
+        ])?;
         nul_paths(&staged_bytes)
             .map(|path| Path::new(OsStr::from_bytes(path)))
             .collect()
@@ -513,13 +609,14 @@ fn check(root: &Path, rules: &[Rule<'_>], staged: bool) -> Result<CheckResult, S
     let Settings {
         enabled,
         mut excluded_directories,
-    } = settings(root, &index, rules, staged)?;
+        versioned_markdown_directories,
+    } = settings(repo, &index, rules, staged)?;
     if candidates
         .iter()
         .any(|path| path.starts_with(SKILLS_DIRECTORY))
     {
         let regular_index = index_paths(&index_bytes, true)?;
-        excluded_directories.extend(vendored_skill_directories(root, &regular_index)?);
+        excluded_directories.extend(vendored_skill_directories(repo, &regular_index)?);
     }
     let rule = |id| {
         rules
@@ -561,10 +658,9 @@ fn check(root: &Path, rules: &[Rule<'_>], staged: bool) -> Result<CheckResult, S
             if let Some(rule) = rules.iter().find(|rule| {
                 rule.extensions.contains(&extension.as_str())
                     && enabled.contains(rule.id)
-                    && path
-                        .file_stem()
-                        .and_then(OsStr::to_str)
-                        .is_none_or(|stem| !rule.accepts_file(path, stem))
+                    && path.file_stem().and_then(OsStr::to_str).is_none_or(|stem| {
+                        !rule.accepts_file(path, stem, &versioned_markdown_directories)
+                    })
             }) {
                 findings.insert(path.to_owned(), rule.id.to_owned());
             }
@@ -616,7 +712,7 @@ fn check(root: &Path, rules: &[Rule<'_>], staged: bool) -> Result<CheckResult, S
                 continue;
             }
             let manifest = dir.join("Cargo.toml");
-            let blob = index_blob(root, &manifest)?;
+            let blob = index_blob(repo, &manifest)?;
             let manifest: toml::Table = str::from_utf8(&blob)
                 .map_err(|error| error.to_string())?
                 .parse()
@@ -734,12 +830,11 @@ pub fn run(args: &[String]) -> Result<u8, String> {
                 && options.iter().collect::<BTreeSet<_>>().len() == options.len() =>
         {
             let cwd = env::current_dir().map_err(|error| error.to_string())?;
-            let root = git(&cwd, &["rev-parse", "--show-toplevel"])?;
-            let root = Path::new(OsStr::from_bytes(root.strip_suffix(b"\n").unwrap_or(&root)));
+            let repo = Repository::discover(&cwd)?;
             let CheckResult {
                 findings,
                 excluded_directories,
-            } = check(root, &rules, mode == "--staged")?;
+            } = check(&repo, &rules, mode == "--staged")?;
             if options.iter().any(|option| option == "--json") {
                 let rows: Vec<_> = findings
                     .iter()

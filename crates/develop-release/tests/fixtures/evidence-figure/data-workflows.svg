@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="422" viewBox="0 0 720 422" role="img" aria-labelledby="title description">
+<title id="title">学習素材と問題集</title>
+<desc id="description">2つの工程</desc>
+<rect x="1" y="1" width="718" height="420" rx="19" fill="#f8fafc" stroke="#94a3b8" stroke-width="2"/>
+<g font-family="'Hiragino Sans', 'Yu Gothic UI', 'Meiryo', 'Noto Sans CJK JP', 'Noto Sans JP', system-ui, sans-serif" fill="#18283a">
+<text x="32" y="47" font-size="24" font-weight="700">学習素材と問題集</text>
+<text x="32" y="74" font-size="16" fill="#475569">2つの工程</text>
+<path d="M340 231H380" stroke="#64748b" stroke-width="2" stroke-dasharray="5 4"/>
+<rect x="32" y="101" width="308" height="260" rx="14" fill="#e4f4eb" stroke="#6b9d83" stroke-width="2"/>
+<text x="49" y="138" font-size="19" font-weight="700">学習素材の準備</text>
+<rect x="49" y="151" width="274" height="36" rx="8" fill="#ffffff" stroke="#6b9d83"/>
+<text x="61" y="174" font-size="15" font-weight="600">外部 AI 取得</text>
+<rect x="49" y="201" width="274" height="36" rx="8" fill="#ffffff" stroke="#6b9d83"/>
+<text x="61" y="224" font-size="15" font-weight="600">↓ 対局生成</text>
+<rect x="49" y="251" width="274" height="36" rx="8" fill="#ffffff" stroke="#6b9d83"/>
+<text x="61" y="274" font-size="15" font-weight="600">↓ 教師評価</text>
+<rect x="49" y="301" width="274" height="36" rx="8" fill="#ffffff" stroke="#6b9d83"/>
+<text x="61" y="324" font-size="15" font-weight="600">↓ 選別・変換・分割</text>
+<rect x="380" y="101" width="308" height="260" rx="14" fill="#e8eef6" stroke="#8298af" stroke-width="2"/>
+<text x="397" y="138" font-size="19" font-weight="700">問題集の検証</text>
+<rect x="397" y="151" width="274" height="36" rx="8" fill="#ffffff" stroke="#8298af"/>
+<text x="409" y="174" font-size="15" font-weight="600">問題集の収集</text>
+<rect x="397" y="201" width="274" height="36" rx="8" fill="#ffffff" stroke="#8298af"/>
+<text x="409" y="224" font-size="15" font-weight="600">↓ 正解の検証</text>
+<text x="32" y="399" font-size="14" fill="#475569">各工程は上から順に進め、結果と根拠を記録する。</text>
+</g>
+</svg>

@@ -17,6 +17,7 @@ test-support = []
 libc = { workspace = true }
 # managed_block が区画の本文を marker の hash と照合する
 sha2 = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true }
 toml = { workspace = true }
 

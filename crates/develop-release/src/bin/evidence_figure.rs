@@ -1,14 +1,19 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs;
 use std::io::{Error, ErrorKind, Write as _};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use toml::Spanned;
 use toml::de::{DeTable, DeValue};
 
-const USAGE: &str = "evidence-figure <input.toml> <output.svg> | check-dir <directory>";
+#[path = "evidence_figure/topology.rs"]
+mod topology;
+
+const USAGE: &str =
+    "evidence-figure <input.toml> <output.svg> | render-pair <input.toml> | check-dir <directory>";
 const INVALID: &str = "evidence_figure_invalid_input";
+const THEMES: [&str; 2] = ["light", "dark"];
 
 fn run(args: &[String]) -> Result<(), String> {
     match args {
@@ -17,9 +22,9 @@ fn run(args: &[String]) -> Result<(), String> {
                 "{}",
                 develop_tools_core::cli_help::Help::new(
                     USAGE,
-                    "Render TOML evidence figures and check committed SVG pairs.",
-                    "Generation uses the specified input and output paths. check-dir compares immediate TOML/SVG pairs byte for byte.",
-                    "Generation replaces only the requested SVG after rendering succeeds. check-dir is read-only.",
+                    "Render TOML evidence figures and check committed SVG outputs.",
+                    "render-pair writes <stem>-light.svg and <stem>-dark.svg beside its TOML. check-dir compares outputs byte for byte.",
+                    "Generation replaces only its requested SVG outputs after validation. check-dir is read-only.",
                 )
                 .exit("0 = generated or matched; 1 = invalid input, I/O failure, or a missing or stale pair")
                 .render(),
@@ -27,28 +32,92 @@ fn run(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         [command, directory] if command == "check-dir" => check_directory(Path::new(directory)),
+        [command, input] if command == "render-pair" => render_pair(Path::new(input)),
         [input, output] => {
             let (input, output) = (Path::new(input), Path::new(output));
             if !has_extension(input, "toml") || !has_extension(output, "svg") {
                 return Err(USAGE.to_owned());
             }
-            // A symlinked destination must never overwrite the source (or another file).
-            match fs::symlink_metadata(output) {
-                Ok(meta) if !meta.is_file() => {
-                    return Err(format!(
-                        "{INVALID}: expected a regular output file: {}",
-                        output.display()
-                    ));
+            validate_output(output)?;
+            match render_file(input)? {
+                Rendered::Single(svg) => {
+                    write_svg(output, svg.as_bytes()).map_err(|error| io_error(output, &error))
                 }
-                Ok(_) => {}
-                Err(error) if error.kind() == ErrorKind::NotFound => {}
-                Err(error) => return Err(io_error(output, &error)),
+                Rendered::Pair(_) => Err(format!(
+                    "{INVALID}: use render-pair for the light-dark input {}",
+                    input.display()
+                )),
             }
-            let svg = render_file(input)?;
-            write_svg(output, svg.as_bytes()).map_err(|error| io_error(output, &error))
         }
         _ => Err(USAGE.to_owned()),
     }
+}
+
+fn validate_output(output: &Path) -> Result<(), String> {
+    match fs::symlink_metadata(output) {
+        Ok(meta) if !meta.is_file() => Err(format!(
+            "{INVALID}: expected a regular output file: {}",
+            output.display()
+        )),
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(io_error(output, &error)),
+    }
+}
+
+enum Rendered {
+    Single(String),
+    Pair([String; 2]),
+}
+
+impl Rendered {
+    fn outputs(self, source: &Path) -> Vec<(PathBuf, String)> {
+        match self {
+            Self::Single(svg) => vec![(source.with_extension("svg"), svg)],
+            Self::Pair(pair) => THEMES
+                .into_iter()
+                .zip(pair)
+                .map(|(theme, svg)| {
+                    let mut name = source
+                        .file_stem()
+                        .expect("TOML filename has a stem")
+                        .to_owned();
+                    name.push(format!("-{theme}.svg"));
+                    (source.with_file_name(name), svg)
+                })
+                .collect(),
+        }
+    }
+}
+
+fn render_pair(source: &Path) -> Result<(), String> {
+    if !has_extension(source, "toml") {
+        return Err(USAGE.to_owned());
+    }
+    let rendered = render_file(source)?;
+    if !matches!(rendered, Rendered::Pair(_)) {
+        return Err(format!(
+            "{INVALID}: render-pair requires theme.mode = light-dark"
+        ));
+    }
+
+    let outputs = rendered.outputs(source);
+    for (output, _) in &outputs {
+        validate_output(output)?;
+        // A single-output TOML with this exact stem is the only other possible owner.
+        let sibling = output.with_extension("toml");
+        if sibling
+            .try_exists()
+            .map_err(|error| io_error(&sibling, &error))?
+            && matches!(render_file(&sibling)?, Rendered::Single(_))
+        {
+            return Err(collision(output, source, &sibling));
+        }
+    }
+    for (output, svg) in outputs {
+        write_svg(&output, svg.as_bytes()).map_err(|error| io_error(&output, &error))?;
+    }
+    Ok(())
 }
 
 fn write_svg(output: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -87,50 +156,135 @@ fn has_extension(path: &Path, extension: &str) -> bool {
 fn check_directory(directory: &Path) -> Result<(), String> {
     let entries = fs::read_dir(directory).map_err(|error| io_error(directory, &error))?;
     let mut sources = BTreeSet::new();
+    let mut existing = BTreeSet::new();
     for entry in entries {
         let path = entry.map_err(|error| io_error(directory, &error))?.path();
-        if has_extension(&path, "toml") || has_extension(&path, "svg") {
-            sources.insert(path.with_extension("toml"));
+        if has_extension(&path, "toml") {
+            sources.insert(path);
+        } else if has_extension(&path, "svg") {
+            existing.insert(path);
         }
     }
-    if sources.is_empty() {
+    if sources.is_empty() && existing.is_empty() {
         return Err(format!(
             "{INVALID}: no figure pairs in {}",
             directory.display()
         ));
     }
+
+    let mut planned = BTreeMap::new();
+    let mut paired_sources = BTreeSet::new();
     for source in sources {
-        let output = source.with_extension("svg");
-        if !source
-            .try_exists()
-            .map_err(|error| io_error(&source, &error))?
-        {
+        let rendered = render_file(&source)?;
+        let is_pair = matches!(rendered, Rendered::Pair(_));
+        if is_pair {
+            paired_sources.insert(source.clone());
+        }
+        for (output, svg) in rendered.outputs(&source) {
+            match planned.entry(output) {
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    entry.insert((source.clone(), svg, is_pair));
+                }
+                std::collections::btree_map::Entry::Occupied(entry) => {
+                    return Err(collision(entry.key(), &entry.get().0, &source));
+                }
+            }
+        }
+    }
+    // When a theme was removed, the planned single SVG may also be absent.
+    // Report the unclaimed theme first so the recovery can address either intent.
+    if let Some((output, source)) = existing
+        .iter()
+        .filter(|path| {
+            !planned.contains_key(*path) && !paired_sources.contains(&path.with_extension("toml"))
+        })
+        .find_map(|path| themed_source(path).map(|source| (path, source)))
+    {
+        return Err(format!(
+            "evidence_figure_orphaned_theme_svg: {}\nFor a theme pair, restore the light-dark declaration in {} and run evidence-figure render-pair {}. For a standalone SVG, restore {}. Remove the unclaimed SVG if it is no longer needed.",
+            output.display(),
+            source.display(),
+            shell_quote(&source),
+            output.with_extension("toml").display(),
+        ));
+    }
+    for (output, (source, expected, is_pair)) in &planned {
+        if *is_pair {
+            validate_output(output)?;
+        }
+        match fs::read(output) {
+            Ok(actual) if actual == expected.as_bytes() => {}
+            Ok(_) => {
+                return Err(stale_error(
+                    "evidence_figure_stale",
+                    source,
+                    output,
+                    *is_pair,
+                ));
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                return Err(stale_error(
+                    "evidence_figure_missing_svg",
+                    source,
+                    output,
+                    *is_pair,
+                ));
+            }
+            Err(error) => return Err(io_error(output, &error)),
+        }
+    }
+    if let Some(output) = existing
+        .into_iter()
+        .find(|path| !planned.contains_key(path))
+    {
+        let source = output.with_extension("toml");
+        if paired_sources.contains(&source) {
             return Err(format!(
-                "evidence_figure_missing_toml: {}\nRestore the TOML source for {}.",
+                "evidence_figure_unexpected_svg: {} declares only light and dark outputs; remove the unclaimed SVG {}.",
                 source.display(),
                 output.display(),
             ));
         }
-        let expected = render_file(&source)?;
-        match fs::read(&output) {
-            Ok(actual) if actual == expected.as_bytes() => {}
-            Ok(_) => return Err(stale_error("evidence_figure_stale", &source, &output)),
-            Err(error) if error.kind() == ErrorKind::NotFound => {
-                return Err(stale_error("evidence_figure_missing_svg", &source, &output));
-            }
-            Err(error) => return Err(io_error(&output, &error)),
-        }
+        return Err(format!(
+            "evidence_figure_missing_toml: {}\nRestore the TOML source for {}.",
+            source.display(),
+            output.display(),
+        ));
     }
     Ok(())
 }
 
-fn stale_error(code: &str, source: &Path, output: &Path) -> String {
-    let quote = |path: &Path| format!("'{}'", path.display().to_string().replace('\'', "'\\''"));
+fn themed_source(output: &Path) -> Option<PathBuf> {
+    let stem = output.file_stem()?.to_str()?;
+    THEMES
+        .iter()
+        .find_map(|theme| stem.strip_suffix(theme)?.strip_suffix('-'))
+        .filter(|source| !source.is_empty())
+        .map(|source| output.with_file_name(format!("{source}.toml")))
+}
+
+fn collision(output: &Path, first: &Path, second: &Path) -> String {
     format!(
-        "{code}: {}\nRegenerate: evidence-figure {} {}",
+        "evidence_figure_output_collision: {} is claimed by {} and {}",
         output.display(),
-        quote(source),
-        quote(output),
+        first.display(),
+        second.display(),
+    )
+}
+
+fn shell_quote(path: &Path) -> String {
+    format!("'{}'", path.display().to_string().replace('\'', "'\\''"))
+}
+
+fn stale_error(code: &str, source: &Path, output: &Path, is_pair: bool) -> String {
+    let invocation = if is_pair {
+        format!("render-pair {}", shell_quote(source))
+    } else {
+        format!("{} {}", shell_quote(source), shell_quote(output))
+    };
+    format!(
+        "{code}: {}\nRegenerate: evidence-figure {invocation}",
+        output.display()
     )
 }
 
@@ -138,25 +292,35 @@ fn io_error(path: &Path, error: &std::io::Error) -> String {
     format!("evidence_figure_io: {}: {error}", path.display())
 }
 
-fn render_file(path: &Path) -> Result<String, String> {
+fn render_file(path: &Path) -> Result<Rendered, String> {
     let file = fs::read_to_string(path).map_err(|error| io_error(path, &error))?;
     render(&file).map_err(|error| format!("{error} ({})", path.display()))
 }
 
-fn render(input: &str) -> Result<String, String> {
+fn render(input: &str) -> Result<Rendered, String> {
     let parsed = DeTable::parse(input).map_err(|error| format!("{INVALID}: {error}"))?;
     let table = parsed.get_ref();
+    let kind = field(table, "kind").and_then(DeValue::as_str);
+    if let Some(kind @ ("hub" | "nested")) = kind {
+        let topology = topology::Topology::parse(table, kind)?;
+        return Ok(if topology.has_pair() {
+            Rendered::Pair([topology.render(false), topology.render(true)])
+        } else {
+            Rendered::Single(topology.render(false))
+        });
+    }
     let title = field_text(table, "title", 26)?;
     let subtitle = field_text(table, "subtitle", 40)?;
-    match field(table, "kind").and_then(DeValue::as_str) {
+    match kind {
         Some("comparison") => render_comparison(input, table, title, subtitle),
         Some("comparison-no-aa") => render_comparison_without_aa(input, table, title, subtitle),
         Some("match") => render_match(input, table, title, subtitle),
         Some("layout") => render_layout(table, title, subtitle),
         _ => Err(format!(
-            "{INVALID}: kind must be comparison, comparison-no-aa, match or layout"
+            "{INVALID}: kind must be comparison, comparison-no-aa, match, layout, hub or nested"
         )),
     }
+    .map(Rendered::Single)
 }
 
 // Size the text conservatively in half-em units for the Japanese font fallback.

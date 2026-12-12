@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.34] - 2026-12-12
+
+### Added
+
+- Add hub and nested topology diagrams to `evidence-figure`, with optional accent colors and light/dark SVG pairs that `check-dir` verifies byte for byte.
+- Set `release.macosPreflight` to `"mini-only"` to require a successful native macOS check for the exact integration commit before a version bump and skip GitHub-hosted macOS jobs with a compatible Action. Other declared platforms keep their GitHub checks.
+- Run `release platform-check --target macos --sha <full commit SHA> --json` to check a committed candidate before pushing it. The JSON result includes the commit, check plan, and available stage and native runner evidence.
+- Use `platformCheck.command` to run a repository's own check from its root in place of the built-in Cargo checks. Declare an argument array and use compatible CLI and Action versions. This option cannot be combined with `cargoWorkspace` or `runIgnored`.
+
+### Changed
+
+- Keep direct macOS check records for 30 days after completion and reclaim older completed records without removing version-bump evidence or reusing attempt IDs.
+- Clarify that `file-name check` reads configuration from the Git index in both modes. Stage changes to `fileNames` in `.config/develop-tools.json` before running the check, including with `--tracked`.
+
+### Fixed
+
+- Check that a version bump keeps the verified commit as its parent and contains only the expected release changes before tagging.
+- Report confirmed macOS check infrastructure failures, such as an unavailable connection or verified host toolchain or log-storage failure, with exit status 75. Candidate failures and checks that exceed the SSH execution deadline exit with status 1.
+- Preserve the active check slot when repository checks invoke `run-heavy-check` from within a macOS check.
+- Reject overlong topology labels before rendering and report how to restore the source of orphaned light/dark SVGs.
+
 ## [0.6.33] - 2026-12-12
 
 ### Added

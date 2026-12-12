@@ -296,6 +296,7 @@ fn remote_sha(root: &Path, spec: &str) -> Result<String, String> {
 
 pub(crate) fn git_stdout(root: &Path, args: &[&str]) -> Result<String, String> {
     let output = develop_tools_core::git(root)
+        .env("GIT_NO_REPLACE_OBJECTS", "1")
         .args(args)
         .output()
         .map_err(|err| format!("git を起動できません: {err}"))?;

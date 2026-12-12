@@ -50,15 +50,17 @@ The resolver needs `curl`, `tar`, `jq` and `sha256sum` or `shasum`. In GitHub Ac
 | `release` | Advance the declared version files, fast-forward `main` and create a local tag. `release push` publishes them. |
 | `check-release-version` | Before a push, check that the release tag matches the declared version files. |
 | `archive-changelog` | Move older months of `CHANGELOG.md` out of the file and into Git history. |
-| `evidence-figure` | Render comparison cards and layout diagrams from TOML, or check their committed SVG pairs. |
+| `evidence-figure` | Render comparison and topology diagrams from TOML, or check their committed SVG outputs. |
 
 Run a binary with `--help` for its options.
 
 ## Generate and check evidence figures
 
-Run `evidence-figure <input.toml> <output.svg>` to render a comparison card or a layout diagram.
-Run `evidence-figure check-dir <directory>` to check the immediate TOML and SVG pairs without writing.
-The check reports missing or stale files and exits nonzero. Select the tool through the repository's pinned resolver.
+Run `evidence-figure <input.toml> <output.svg>` for a single SVG. Use `kind = "hub"` for a center, store, connection and two to four nodes. Use `kind = "nested"` for an outer role, a container and one to three children with a member and hook.
+
+For either topology kind, an optional `[theme]` table with `mode = "light-dark"` and `accent = "#RRGGBB"` selects pair output. Run `evidence-figure render-pair <input.toml>` to write `<stem>-light.svg` and `<stem>-dark.svg` beside the input.
+
+Run `evidence-figure check-dir <directory>` to compare committed outputs byte for byte without writing. The directory can mix single SVGs and theme pairs. Missing, stale, unclaimed, or conflicting outputs fail the check. Install the pinned CLI before entering an offline build or check.
 
 ## Compare TypeScript diagnostics
 
@@ -306,7 +308,7 @@ Mac の端末・peer PID 契約は platform gate に残る。未接続の入口�
 
 ## File naming checks
 
-Run `develop-tools file-name check --staged` in pre-commit and `develop-tools file-name check --tracked` in an existing CI job. Add `--report --json` during migration to obtain a count and repository-relative paths without failing on naming violations. The JSON also reports the number of examined paths excluded by each declared directory, including zero. Nested declarations each count all their descendants. Git and configuration errors still exit with status 2. Both modes read names and configuration from the same Git index. A pre-commit hook invoked by `git commit --only` uses the temporary index that Git passes in `GIT_INDEX_FILE`. The CLI accepts that index only when it resolves to a regular file under the current worktree’s Git directory.
+Run `develop-tools file-name check --staged` in pre-commit and `develop-tools file-name check --tracked` in an existing CI job. Add `--report --json` during migration to obtain a count and repository-relative paths without failing on naming violations. The JSON also reports the number of examined paths excluded by each declared directory, including zero. Nested declarations each count all their descendants. Git and configuration errors still exit with status 2. Both modes read names and configuration from the same Git index. After editing `fileNames`, stage `.config/develop-tools.json` before running the check, even with `--tracked`. A pre-commit hook invoked by `git commit --only` uses the temporary index that Git passes in `GIT_INDEX_FILE`. The CLI accepts that index only when it resolves to a regular file under the current worktree’s Git directory.
 
 A repository may set `fileNames.enabledRules` to the rule IDs it has adopted and `fileNames.excludedDirectories` to repository-relative directories containing generated or externally imported files. Directory exclusions apply to every checked extension. The common rules are bundled from the public CLI workspace’s `config/file-name-rules.json`. In the repository that publishes the naming rules document, `develop-tools file-name docs --render` prints the generated rules block, and `develop-tools file-name docs --check` detects edits to it.
 

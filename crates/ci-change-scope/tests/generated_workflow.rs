@@ -1,3 +1,4 @@
+use develop_tools_core::rust_ci::NEXTEST_INSTALL;
 use std::{fs, path::Path, process::Command};
 
 const PUBLISHED: &str = include_str!("golden/published-record-only-skip.yml");
@@ -257,7 +258,7 @@ fn generated_nextest_requires_exact_setup_and_covers_its_config() {
     let workflow = SAMPLE_REPO
         .replace(
             "      - run: rustup show",
-            "      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12\n        with:\n          tool: cargo-nextest@0.9.152\n          checksum: true\n          fallback: none\n      - run: rustup show",
+            &format!("      - uses: {NEXTEST_INSTALL}\n        with:\n          tool: cargo-nextest@0.9.152\n          checksum: true\n          fallback: none\n      - run: rustup show"),
         )
         .replace(
             "cargo test --workspace --locked --lib --bins",

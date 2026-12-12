@@ -352,3 +352,362 @@ fn assert_invalid_kind(input: &str, field: &str) {
         b"existing output"
     );
 }
+
+const HUB: &str = include_str!("fixtures/evidence-figure/formation-topology.toml");
+const NESTED: &str = include_str!("fixtures/evidence-figure/worker-machine.toml");
+
+#[test]
+fn renders_readme_topologies_in_both_themes_and_checks_the_bytes() {
+    let directory = tempdir().unwrap();
+    let root = directory.path();
+    for (stem, input, labels) in [
+        (
+            "formation-topology",
+            HUB,
+            ["SQLite or PostgreSQL", "Direct TLS", "Member machine B"],
+        ),
+        (
+            "worker-machine",
+            NESTED,
+            ["Herdr", "Pane B", "Turn-start evidence"],
+        ),
+    ] {
+        let source = format!("{stem}.toml");
+        fs::write(root.join(&source), input).unwrap();
+        let generated = run(root, &["render-pair", &source]);
+        assert!(generated.status.success(), "{generated:?}");
+        let light = fs::read_to_string(root.join(format!("{stem}-light.svg"))).unwrap();
+        let dark = fs::read_to_string(root.join(format!("{stem}-dark.svg"))).unwrap();
+        let bar = |svg: &str| {
+            svg.lines()
+                .find(|line| line.contains(r#"id="heading-accent""#))
+                .unwrap()
+                .to_owned()
+        };
+        assert!(bar(&light).contains(r##"fill="#9b229f""##));
+        assert_ne!(bar(&light), bar(&dark));
+        assert!(bar(&dark).contains(r##"fill="#c37ac5""##));
+        for svg in [&light, &dark] {
+            assert!(svg.contains("<desc id="));
+            assert!(svg.contains("system-ui, sans-serif"));
+            assert!(!svg.contains("Gradient"));
+            for label in labels {
+                assert!(svg.contains(label), "missing {label}");
+            }
+        }
+        let regenerated = run(root, &["render-pair", &source]);
+        assert!(regenerated.status.success(), "{regenerated:?}");
+        assert_eq!(
+            fs::read_to_string(root.join(format!("{stem}-light.svg"))).unwrap(),
+            light
+        );
+        assert_eq!(
+            fs::read_to_string(root.join(format!("{stem}-dark.svg"))).unwrap(),
+            dark
+        );
+    }
+    let checked = run(root, &["check-dir", "."]);
+    assert!(checked.status.success(), "{checked:?}");
+}
+
+#[test]
+fn preserves_existing_single_layout_bytes_in_a_mixed_directory() {
+    let directory = tempdir().unwrap();
+    let root = directory.path();
+    for (stem, toml, golden) in [
+        (
+            "build-and-install",
+            include_str!("fixtures/evidence-figure/build-and-install.toml"),
+            include_bytes!("fixtures/evidence-figure/build-and-install.svg").as_slice(),
+        ),
+        (
+            "data-workflows",
+            include_str!("fixtures/evidence-figure/data-workflows.toml"),
+            include_bytes!("fixtures/evidence-figure/data-workflows.svg").as_slice(),
+        ),
+    ] {
+        let input = format!("{stem}.toml");
+        let output = format!("{stem}.svg");
+        fs::write(root.join(&input), toml).unwrap();
+        let result = run(root, &[&input, &output]);
+        assert!(result.status.success(), "{result:?}");
+        assert_eq!(fs::read(root.join(output)).unwrap(), golden);
+    }
+    fs::write(root.join("diagram.toml"), HUB).unwrap();
+    let generated = run(root, &["render-pair", "diagram.toml"]);
+    assert!(generated.status.success(), "{generated:?}");
+    let checked = run(root, &["check-dir", "."]);
+    assert!(checked.status.success(), "{checked:?}");
+}
+
+#[test]
+fn checks_pair_failures_without_rewriting_files() {
+    let directory = tempdir().unwrap();
+    let root = directory.path();
+    fs::write(root.join("diagram.toml"), HUB).unwrap();
+    let generated = run(root, &["render-pair", "diagram.toml"]);
+    assert!(generated.status.success(), "{generated:?}");
+    let dark = root.join("diagram-dark.svg");
+    let original = fs::read(&dark).unwrap();
+
+    fs::remove_file(&dark).unwrap();
+    let missing = run(root, &["check-dir", "."]);
+    assert_eq!(missing.status.code(), Some(1), "{missing:?}");
+    let message = String::from_utf8_lossy(&missing.stderr);
+    assert!(
+        message.contains("evidence_figure_missing_svg") && message.contains("diagram-dark.svg")
+    );
+    assert!(message.contains("Regenerate: evidence-figure render-pair"));
+    assert!(!dark.exists());
+
+    fs::write(&dark, "stale").unwrap();
+    let stale = run(root, &["check-dir", "."]);
+    assert_eq!(stale.status.code(), Some(1), "{stale:?}");
+    assert!(String::from_utf8_lossy(&stale.stderr).contains("evidence_figure_stale"));
+    assert_eq!(fs::read(&dark).unwrap(), b"stale");
+
+    fs::write(&dark, original).unwrap();
+    fs::write(root.join("diagram.svg"), "unowned").unwrap();
+    let unowned = run(root, &["check-dir", "."]);
+    assert_eq!(unowned.status.code(), Some(1), "{unowned:?}");
+    assert!(String::from_utf8_lossy(&unowned.stderr).contains("evidence_figure_unexpected_svg"));
+    assert_eq!(fs::read(root.join("diagram.svg")).unwrap(), b"unowned");
+}
+
+#[test]
+fn pair_generation_rejects_invalid_input_or_collisions_before_writing() {
+    let directory = tempdir().unwrap();
+    let root = directory.path();
+    let source = root.join("diagram.toml");
+    let light = root.join("diagram-light.svg");
+    let dark = root.join("diagram-dark.svg");
+    fs::write(&light, "light sentinel").unwrap();
+    fs::write(&dark, "dark sentinel").unwrap();
+    for input in [
+        HUB.replace("#9b229f", "url(#paint)"),
+        HUB.replace("light-dark", "dark"),
+        HUB.replace("role =", "unknown ="),
+        HUB.split("[[nodes]]")
+            .take(2)
+            .collect::<Vec<_>>()
+            .join("[[nodes]]"),
+        NESTED.replace("hook =", "extra ="),
+    ] {
+        fs::write(&source, input).unwrap();
+        let result = run(root, &["render-pair", "diagram.toml"]);
+        assert_eq!(result.status.code(), Some(1), "{result:?}");
+        assert!(String::from_utf8_lossy(&result.stderr).contains("evidence_figure_invalid_input"));
+        assert_eq!(fs::read(&light).unwrap(), b"light sentinel");
+        assert_eq!(fs::read(&dark).unwrap(), b"dark sentinel");
+    }
+    fs::write(&source, HUB).unwrap();
+    fs::write(root.join("diagram-light.toml"), COMPARISON).unwrap();
+    for args in [
+        &["render-pair", "diagram.toml"][..],
+        &["check-dir", "."][..],
+    ] {
+        let result = run(root, args);
+        assert_eq!(result.status.code(), Some(1), "{result:?}");
+        assert!(
+            String::from_utf8_lossy(&result.stderr).contains("evidence_figure_output_collision")
+        );
+        assert_eq!(fs::read(&light).unwrap(), b"light sentinel");
+        assert_eq!(fs::read(&dark).unwrap(), b"dark sentinel");
+    }
+
+    // This sibling owns a different pair, so its stem is not an output conflict.
+    fs::write(root.join("diagram-light.toml"), NESTED).unwrap();
+    for source in ["diagram-light.toml", "diagram.toml"] {
+        let result = run(root, &["render-pair", source]);
+        assert!(result.status.success(), "{result:?}");
+    }
+    let result = run(root, &["check-dir", "."]);
+    assert!(result.status.success(), "{result:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn pair_generation_rejects_an_unsafe_destination_before_touching_either() {
+    let directory = tempdir().unwrap();
+    let root = directory.path();
+    fs::write(root.join("diagram.toml"), HUB).unwrap();
+    fs::write(root.join("diagram-light.svg"), "existing output").unwrap();
+    std::os::unix::fs::symlink("diagram.toml", root.join("diagram-dark.svg")).unwrap();
+    let result = run(root, &["render-pair", "diagram.toml"]);
+    assert_eq!(result.status.code(), Some(1), "{result:?}");
+    assert!(String::from_utf8_lossy(&result.stderr).contains("regular output file"));
+    assert_eq!(
+        fs::read(root.join("diagram-light.svg")).unwrap(),
+        b"existing output"
+    );
+    assert_eq!(fs::read_to_string(root.join("diagram.toml")).unwrap(), HUB);
+}
+
+#[test]
+fn a_topology_without_theme_uses_the_existing_single_output_entry() {
+    let directory = tempdir().unwrap();
+    let root = directory.path();
+    let input = NESTED
+        .replace("[theme]\nmode = \"light-dark\"\naccent = \"#9b229f\"\n", "")
+        .replace("Pane A", "Pane & A");
+    fs::write(root.join("single.toml"), input).unwrap();
+
+    let pair = run(root, &["render-pair", "single.toml"]);
+    assert_eq!(pair.status.code(), Some(1), "{pair:?}");
+    let result = run(root, &["single.toml", "single.svg"]);
+    assert!(result.status.success(), "{result:?}");
+    assert!(
+        fs::read_to_string(root.join("single.svg"))
+            .unwrap()
+            .contains("Pane &amp; A")
+    );
+    assert!(!root.join("single-light.svg").exists());
+    assert!(run(root, &["check-dir", "."]).status.success());
+}
+
+#[test]
+fn keeps_full_width_topology_labels_inside_their_boxes() {
+    let directory = tempdir().unwrap();
+    let root = directory.path();
+    for (input, field, original, maximum) in [
+        (
+            NESTED,
+            "summary",
+            "Observes panes and delivers Messages via eligible routes",
+            48,
+        ),
+        (HUB, "member", "Coordinator pane", 11),
+        (NESTED, "member", "Claude Code", 13),
+        (NESTED, "hook", "Hook", 13),
+        (NESTED, "return_label", "Turn-start evidence", 24),
+    ] {
+        let literal = format!(r#""{original}""#);
+        let label = |count| format!(r#""{}""#, "幅".repeat(count));
+        let source = root.join("diagram.toml");
+        fs::write(&source, input.replacen(&literal, &label(maximum), 1)).unwrap();
+        let result = run(root, &["render-pair", "diagram.toml"]);
+        assert!(result.status.success(), "{field}: {result:?}");
+        let light = root.join("diagram-light.svg");
+        let dark = root.join("diagram-dark.svg");
+        let before = (fs::read(&light).unwrap(), fs::read(&dark).unwrap());
+
+        fs::write(&source, input.replacen(&literal, &label(maximum + 1), 1)).unwrap();
+        let result = run(root, &["render-pair", "diagram.toml"]);
+        assert_eq!(result.status.code(), Some(1), "{field}: {result:?}");
+        let error = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            error.contains("evidence_figure_invalid_input") && error.contains(field),
+            "{error}"
+        );
+        assert_eq!(
+            (fs::read(&light).unwrap(), fs::read(&dark).unwrap()),
+            before
+        );
+    }
+}
+
+#[test]
+fn reports_orphaned_themes_with_the_unsuffixed_source_and_preserves_files() {
+    let directory = tempdir().unwrap();
+    let root = directory.path();
+    let source = root.join("diagram.toml");
+    for (theme, source_exists) in [("light", false), ("dark", true)] {
+        let output = format!("diagram-{theme}.svg");
+        fs::write(root.join(&output), "theme").unwrap();
+        if source_exists {
+            fs::write(&source, COMPARISON).unwrap();
+        }
+
+        let result = run(root, &["check-dir", "."]);
+        assert_eq!(result.status.code(), Some(1), "{result:?}");
+        let error = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            error.contains(&output) && error.contains("diagram.toml"),
+            "{error}"
+        );
+        assert!(error.contains("render-pair"), "{error}");
+        if !source_exists {
+            assert!(error.contains("diagram-light.toml"), "{error}");
+        }
+        assert_eq!(fs::read(root.join(&output)).unwrap(), b"theme");
+        assert!(!root.join("diagram.svg").exists());
+        fs::remove_file(root.join(output)).unwrap();
+    }
+}
+
+#[test]
+fn enforces_inclusive_upper_bounds_for_topology_arrays() {
+    let directory = tempdir().unwrap();
+    let root = directory.path();
+    let node = "\n[[nodes]]\nname = \"Host\"\nrole = \"Worker\"\nmembers = [\"Member\"]\n";
+    let child = "\n[[children]]\nname = \"Pane\"\nmember = \"Member\"\nhook = \"Hook\"\n";
+    let valid_members = HUB.replacen(
+        "[\"Coordinator pane\"]",
+        "[\"Coordinator pane\", \"Second\"]",
+        1,
+    );
+    let excess_members = HUB.replacen(
+        "[\"Coordinator pane\"]",
+        "[\"Coordinator pane\", \"Second\", \"Third\"]",
+        1,
+    );
+    for (field, valid, invalid) in [
+        (
+            "nodes",
+            format!("{HUB}{node}"),
+            format!("{HUB}{node}{node}"),
+        ),
+        ("members", valid_members, excess_members),
+        (
+            "children",
+            format!("{NESTED}{child}"),
+            format!("{NESTED}{child}{child}"),
+        ),
+    ] {
+        let source = root.join("diagram.toml");
+        let light = root.join("diagram-light.svg");
+        fs::write(&source, valid).unwrap();
+        let result = run(root, &["render-pair", "diagram.toml"]);
+        assert!(result.status.success(), "{field}: {result:?}");
+        let before = fs::read(&light).unwrap();
+        fs::write(&source, invalid).unwrap();
+        let result = run(root, &["render-pair", "diagram.toml"]);
+        assert_eq!(result.status.code(), Some(1), "{field}: {result:?}");
+        let error = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            error.contains("evidence_figure_invalid_input") && error.contains(field),
+            "{error}"
+        );
+        assert_eq!(fs::read(&light).unwrap(), before);
+    }
+}
+
+#[test]
+fn reports_unexpected_single_svg_when_a_suffixed_toml_owns_its_own_pair() {
+    let directory = tempdir().unwrap();
+    let root = directory.path();
+    for theme in ["light", "dark"] {
+        let source = format!("diagram-{theme}.toml");
+        fs::write(root.join(&source), HUB).unwrap();
+        let result = run(root, &["render-pair", &source]);
+        assert!(result.status.success(), "{result:?}");
+        let output = format!("diagram-{theme}.svg");
+        fs::write(root.join(&output), "unclaimed").unwrap();
+
+        let result = run(root, &["check-dir", "."]);
+        assert_eq!(result.status.code(), Some(1), "{result:?}");
+        let error = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            error.contains("evidence_figure_unexpected_svg") && error.contains(&source),
+            "{error}"
+        );
+        assert!(
+            error.contains(&output) && !error.contains("restore"),
+            "{error}"
+        );
+        assert_eq!(fs::read(root.join(&output)).unwrap(), b"unclaimed");
+
+        fs::remove_file(root.join(output)).unwrap();
+        assert!(run(root, &["check-dir", "."]).status.success());
+    }
+}

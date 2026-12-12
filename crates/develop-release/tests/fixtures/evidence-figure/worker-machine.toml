@@ -1,0 +1,23 @@
+kind = "nested"
+title = "Inside a Worker machine"
+subtitle = "Message delivery and turn-start receipts"
+description = "A Worker observes Herdr panes containing Claude Code and Codex Members and delivers Messages to eligible sessions. Each agent hook returns turn-start evidence to the Worker. The server records a Receipt from matching evidence."
+caption = "The server records a turn-start Receipt from matching hook evidence."
+outer = "Worker"
+container = "Herdr"
+summary = "Observes panes and delivers Messages via eligible routes"
+return_label = "Turn-start evidence"
+
+[theme]
+mode = "light-dark"
+accent = "#9b229f"
+
+[[children]]
+name = "Pane A"
+member = "Claude Code"
+hook = "Hook"
+
+[[children]]
+name = "Pane B"
+member = "Codex"
+hook = "Hook"

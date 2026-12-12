@@ -309,6 +309,7 @@ impl Source<'_> {
             Self::Commit { root, commit } => {
                 let relative = self.regular_path(relative)?;
                 let out = develop_tools_core::git(root)
+                    .env("GIT_NO_REPLACE_OBJECTS", "1")
                     .args(["cat-file", "blob", &format!("{commit}:{relative}")])
                     .output()
                     .map_err(|err| format!("source_read_failed: git cat-file を起動できません: {err}。Git と commit を確認してください"))?;
@@ -337,6 +338,7 @@ impl Source<'_> {
             .collect::<Result<Vec<_>, _>>()
             .ok()?;
         let listing = develop_tools_core::git(root)
+            .env("GIT_NO_REPLACE_OBJECTS", "1")
             .args(["--literal-pathspecs", "ls-tree", "-z", commit, "--"])
             .args(&normalized)
             .output()
@@ -364,6 +366,7 @@ impl Source<'_> {
             .map(|oid| format!("{oid}\n"))
             .collect::<String>();
         let mut child = develop_tools_core::git(root)
+            .env("GIT_NO_REPLACE_OBJECTS", "1")
             .args(["cat-file", "--batch"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -448,6 +451,7 @@ impl Source<'_> {
             }
             Self::Commit { root, commit } => {
                 let listing = develop_tools_core::git(root)
+                    .env("GIT_NO_REPLACE_OBJECTS", "1")
                     .args(["--literal-pathspecs", "ls-tree", "-z", commit, "--", relative])
                     .output()
                     .map_err(|error| format!("source_query_failed: {commit} の {relative} を検査できません: {error}。Git と commit を確認してください"))?;
@@ -496,6 +500,7 @@ impl Source<'_> {
                 )),
             },
             Self::Commit { root, commit } => develop_tools_core::git(root)
+                .env("GIT_NO_REPLACE_OBJECTS", "1")
                 // tree 内の存在と blob の読取可否を分け、読めない宣言を「宣言以前」に倒さない。
                 .args([
                     "--literal-pathspecs",
@@ -1066,6 +1071,28 @@ impl VersionFiles {
             }
             Err(_) => false,
         }
+    }
+
+    pub(crate) fn declaration_at(
+        root: &Path,
+        commit: &str,
+    ) -> Result<develop_tools_manifest::Declaration, String> {
+        Self::declared_release(Source::Commit { root, commit }).map(|(_, declaration)| declaration)
+    }
+
+    pub(crate) fn optional_declaration_at(
+        root: &Path,
+        commit: &str,
+    ) -> Result<Option<develop_tools_manifest::Declaration>, String> {
+        let source = Source::Commit { root, commit };
+        let location = develop_tools_manifest::locate_in(|path| source.exists(path))?;
+        location
+            .map(|manifest| {
+                let value = Self::read_declaration(source, manifest)?;
+                develop_tools_manifest::declaration(&value)
+                    .map_err(|err| format!("{manifest}: {err}"))
+            })
+            .transpose()
     }
 
     /// 版固定 file の path と、その `release` の欄を読む。

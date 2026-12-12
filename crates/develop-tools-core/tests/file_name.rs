@@ -28,6 +28,17 @@ fn cli(root: &Path, args: &[&str]) -> Output {
 }
 
 #[test]
+fn check_help_explains_when_file_names_configuration_takes_effect() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = cli(dir.path(), &["check", "--help"]);
+
+    assert!(output.status.success(), "{output:?}");
+    let help = String::from_utf8(output.stdout).unwrap();
+    assert!(help.contains("Git index から設定を読みます"));
+    assert!(help.contains("fileNames を変えたら、.config/develop-tools.json を stage"));
+}
+
+#[test]
 fn versioned_markdown_requires_a_declared_direct_parent_in_the_index() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

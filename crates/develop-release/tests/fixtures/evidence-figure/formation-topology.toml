@@ -1,0 +1,27 @@
+kind = "hub"
+title = "Shared Ledger, local Workers"
+subtitle = "Formation topology"
+description = "A central server keeps the Run Ledger. A coordinator pane and multiple Member panes sit on separate machines, with a Worker delivering to local panes on each machine."
+caption = "Each Worker delivers to its local panes. Members report through the shared Run."
+center = "Central server"
+store = "SQLite or PostgreSQL"
+connection = "Direct TLS"
+
+[theme]
+mode = "light-dark"
+accent = "#9b229f"
+
+[[nodes]]
+name = "Coordinator machine"
+role = "Worker"
+members = ["Coordinator pane"]
+
+[[nodes]]
+name = "Member machine A"
+role = "Worker"
+members = ["Codex pane"]
+
+[[nodes]]
+name = "Member machine B"
+role = "Worker"
+members = ["Member pane"]

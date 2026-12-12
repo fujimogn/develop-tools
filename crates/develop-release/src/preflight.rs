@@ -9,60 +9,130 @@
 
 use crate::ci_runs::{self, ListError, RunFilter, WaitError};
 use crate::push::git_stdout;
+use crate::version_files::VersionFiles;
 use develop_tools_core::cli_help::Help;
-use develop_tools_core::develop_tools_manifest::{self, Declaration, NotesMode, Platform};
+use develop_tools_core::develop_tools_manifest::{
+    self, Declaration, MacosPreflight, NotesMode, Platform,
+};
 use island_llm::settings::{self, SettingsError};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 mod mini_macos;
+mod platform_check;
+pub use platform_check::platform_check_cli;
 
 const DISPATCH_EVENT: &str = "workflow_dispatch";
 
-pub fn check_cli(args: &[String]) -> Result<(), String> {
+#[derive(Debug)]
+pub struct CheckError {
+    code: i32,
+    message: String,
+}
+
+impl CheckError {
+    pub fn exit_code(&self) -> i32 {
+        self.code
+    }
+
+    pub fn invalid(message: impl Into<String>) -> Self {
+        Self {
+            code: 2,
+            message: message.into(),
+        }
+    }
+
+    fn unavailable(message: impl Into<String>) -> Self {
+        Self {
+            code: 75,
+            message: message.into(),
+        }
+    }
+}
+
+impl From<String> for CheckError {
+    fn from(message: String) -> Self {
+        Self { code: 1, message }
+    }
+}
+
+impl std::fmt::Display for CheckError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.message)
+    }
+}
+
+pub fn check_cli(args: &[String]) -> Result<(), CheckError> {
     match args.first().map(String::as_str) {
         None => {}
         Some("--help" | "-h") => {
             print!("{}", check_help());
             return Ok(());
         }
-        Some(other) => return Err(format!("不明な引数です: {other}")),
+        Some(other) => return Err(CheckError::invalid(format!("不明な引数です: {other}"))),
     }
     let root = crate::current_repo_root()?
-        .ok_or_else(|| "Git repo の外では release check を実行できません".to_owned())?;
+        .ok_or_else(|| CheckError::invalid("Git repo の外では release check を実行できません"))?;
     let started = std::time::Instant::now();
-    run_release_check(&root, || started.elapsed(), std::thread::sleep)
+    run_check(&root, || started.elapsed(), std::thread::sleep)
 }
 
-/// `release check` の本体。待ち時間は `release push` と同じ [`ci_runs::CI_WAIT`] だけを見る。
-pub fn run_release_check<N, S>(root: &Path, mut now: N, mut sleep: S) -> Result<(), String>
+/// 既存の library 呼出側には、失敗の本文を返す。
+pub fn run_release_check<N, S>(root: &Path, now: N, sleep: S) -> Result<(), String>
 where
     N: FnMut() -> Duration,
     S: FnMut(Duration),
 {
-    let declaration = read_declaration(root)?;
-    let workflow = preflight_workflow(&declaration)?;
-    report_llm_settings(&declaration);
-    let integration = integration_branch(root)?;
+    run_check(root, now, sleep).map_err(|err| err.to_string())
+}
+
+/// 待ち時間は `release push` と同じ [`ci_runs::CI_WAIT`] だけを見る。
+fn run_check<N, S>(root: &Path, mut now: N, mut sleep: S) -> Result<(), CheckError>
+where
+    N: FnMut() -> Duration,
+    S: FnMut(Duration),
+{
+    let integration = integration_branch(root).map_err(CheckError::invalid)?;
     let spec = format!("refs/heads/{integration}");
     let head = git_stdout(root, &["rev-parse", &spec])?;
+    let declaration = VersionFiles::declaration_at(root, &head).map_err(CheckError::invalid)?;
+    let declared_integration = declaration
+        .integration_branch
+        .as_deref()
+        .unwrap_or(develop_tools_core::RELEASE_BRANCH);
+    if declared_integration != integration {
+        return Err(CheckError::invalid(format!(
+            "完全 SHA {head} の統合先 {declared_integration} が作業ツリーの統合先 {integration} と一致しません"
+        )));
+    }
+    let workflow = preflight_workflow(&declaration).map_err(CheckError::invalid)?;
+    report_llm_settings(&declaration);
     let remote = remote_head(root, &spec)?;
     if remote != head {
         let remote = if remote.is_empty() { "無し" } else { &remote };
-        return Err(format!(
+        return Err(CheckError::invalid(format!(
             "{integration} の HEAD {head} が origin に届いていません（origin {remote}）。先に push してください"
-        ));
+        )));
     }
     let mini = declaration
-        .macos_preflight_on_mini
-        .then(|| mini_macos::Check::begin(root, &integration, &head))
+        .macos_preflight
+        .uses_mini()
+        .then(|| {
+            mini_macos::Check::begin(
+                root,
+                &integration,
+                &head,
+                &declaration.platform_check,
+                mini_macos::TrialKind::Release,
+            )
+        })
         .transpose()?;
     let platforms = github_platforms(&declaration);
     if platforms.is_empty()
         && let Some(check) = mini
     {
-        return check.run(None, &declaration.platform_check);
+        return check.run(None, None)?.into_release();
     }
     ensure_gh(root)?;
 
@@ -86,18 +156,18 @@ where
     } else {
         let current = remote_head(root, &spec)?;
         if current != head {
-            return Err(format!(
+            return Err(CheckError::invalid(format!(
                 "dispatch の前に origin の {integration} が {head} から {current} へ動いたため、dispatch しません。release check をやり直してください"
-            ));
+            )));
         }
         ci_runs::gh(root, &["workflow", "run", &workflow, "--ref", &integration])
             .map_err(|err| format!("{workflow} を dispatch できません: {}", err.message))?;
         // --ref は起動時点の branch を指すため、移動したら待つ前に停止する。
         let moved = remote_head(root, &spec)?;
         if moved != head {
-            return Err(format!(
+            return Err(CheckError::invalid(format!(
                 "dispatch の前後で origin の {integration} が {head} から {moved} へ動いたため、dispatch した run が {head} を見たか分かりません。release check をやり直してください"
-            ));
+            )));
         }
         println!("✓ {workflow} を {integration}（{head}）で dispatch しました");
     }
@@ -134,7 +204,7 @@ where
             Ok(())
         },
         |run| {
-            if !declaration.macos_preflight_on_mini {
+            if !declaration.macos_preflight.uses_mini() {
                 return Ok(!ci_runs::is_pending(run));
             }
             if run.status == "completed" {
@@ -150,20 +220,20 @@ where
     let runs = match wait {
         Ok(runs) => runs,
         Err(WaitError::Timeout { saw_run, pending }) => {
-            return Err(ci_runs::out_of_time(saw_run, &pending));
+            return Err(ci_runs::out_of_time(saw_run, &pending).into());
         }
-        Err(WaitError::List(err)) => return Err(cannot_read(err)),
-        Err(WaitError::Selection(err)) => return Err(err),
+        Err(WaitError::List(err)) => return Err(cannot_read(err).into()),
+        Err(WaitError::Selection(err)) => return Err(err.into()),
     };
     let [run] = runs.as_slice() else {
-        return Err(ambiguous_runs(&workflow, &runs));
+        return Err(ambiguous_runs(&workflow, &runs).into());
     };
     if reused_id.is_some() {
         let current = remote_head(root, &spec)?;
         if current != head {
-            return Err(format!(
+            return Err(CheckError::invalid(format!(
                 "run を再利用している間に origin の {integration} が {head} から {current} へ動きました。release check をやり直してください"
-            ));
+            )));
         }
     }
     let jobs = ci_runs::view_jobs(root, run.database_id).map_err(cannot_read)?;
@@ -176,7 +246,7 @@ where
     }
     if let Some(check) = mini {
         verify_jobs(run, &head, &workflow, &platforms, &jobs)?;
-        return check.run(Some(run.database_id), &declaration.platform_check);
+        return check.run(Some(run.database_id), None)?.into_release();
     }
     ci_runs::decide(std::slice::from_ref(run))?;
     println!(
@@ -253,21 +323,49 @@ fn report_llm_settings(declaration: &Declaration) {
     }
 }
 
-/// `release <bump>` が版を書く前の照合。`platforms` が無ければ gh を呼ばずに通す。
-///
-/// HEAD の `preflightWorkflow` の dispatch の run のうち最も新しい 1 本だけを読み、宣言した各 OS の
-/// GitHub job と、mini が担当する場合は同じ SHA の成功記録を照合する。
-pub fn verify_platforms(root: &Path) -> Result<(), String> {
-    let declaration = read_declaration(root)?;
-    if declaration.platforms.is_empty() {
-        return Ok(());
+/// The guarded SHA remains protected from another mini trial until the bump ends.
+pub struct VerifiedMini {
+    sha: String,
+    _lock: std::fs::File,
+}
+
+impl VerifiedMini {
+    pub fn sha(&self) -> &str {
+        &self.sha
     }
-    let workflow = preflight_workflow(&declaration)?;
-    let integration = integration_branch(root)?;
+}
+
+/// `release <bump>` が版を書く前の照合。宣言と mini の成功は同じ完全 SHA を基準にする。
+pub fn verify_platforms(root: &Path) -> Result<Option<VerifiedMini>, CheckError> {
     let head = git_stdout(root, &["rev-parse", "HEAD"])?;
+    let declaration = VersionFiles::declaration_at(root, &head).map_err(CheckError::invalid)?;
+    if declaration.platforms.is_empty() {
+        return Ok(None);
+    }
+    let workflow = preflight_workflow(&declaration).map_err(CheckError::invalid)?;
+    let integration = declaration
+        .integration_branch
+        .as_deref()
+        .unwrap_or(develop_tools_core::RELEASE_BRANCH);
     let platforms = github_platforms(&declaration);
+    let verify_mini = |github_run| {
+        mini_macos::verify(
+            root,
+            integration,
+            &head,
+            github_run,
+            &declaration.platform_check,
+            declaration.macos_preflight == MacosPreflight::Mini,
+        )
+        .map(|lock| {
+            Some(VerifiedMini {
+                sha: head.clone(),
+                _lock: lock,
+            })
+        })
+    };
     if platforms.is_empty() {
-        return mini_macos::verify(root, &integration, &head, None, &declaration.platform_check);
+        return verify_mini(None);
     }
     ensure_gh(root)?;
     let none = BTreeSet::new();
@@ -275,33 +373,27 @@ pub fn verify_platforms(root: &Path) -> Result<(), String> {
         sha: &head,
         event: DISPATCH_EVENT,
         workflow: Some(&workflow),
-        branch: Some(&integration),
+        branch: Some(integration),
         exclude: &none,
     };
     let runs = ci_runs::list_runs(root, &filter).map_err(cannot_read)?;
     let Some(run) = latest_run(&runs) else {
-        return Err(format!(
+        return Err(CheckError::from(format!(
             "HEAD {head} の {workflow} の dispatch の run がありません。先に release check を実行してください"
-        ));
+        )));
     };
-    if !declaration.macos_preflight_on_mini && run.status != "completed" {
-        return Err(format!(
+    if !declaration.macos_preflight.uses_mini() && run.status != "completed" {
+        return Err(CheckError::from(format!(
             "HEAD {head} の最新の {workflow} の run #{} がまだ {} です。release check の完了を待ってください {}",
             run.database_id, run.status, run.url
-        ));
+        )));
     }
     let jobs = ci_runs::view_jobs(root, run.database_id).map_err(cannot_read)?;
     verify_jobs(run, &head, &workflow, &platforms, &jobs)?;
-    if declaration.macos_preflight_on_mini {
-        mini_macos::verify(
-            root,
-            &integration,
-            &head,
-            Some(run.database_id),
-            &declaration.platform_check,
-        )?;
+    if declaration.macos_preflight.uses_mini() {
+        return verify_mini(Some(run.database_id));
     }
-    Ok(())
+    Ok(None)
 }
 
 fn github_platforms(declaration: &Declaration) -> Vec<Platform> {
@@ -309,7 +401,7 @@ fn github_platforms(declaration: &Declaration) -> Vec<Platform> {
         .platforms
         .iter()
         .copied()
-        .filter(|platform| !declaration.macos_preflight_on_mini || *platform != Platform::Macos)
+        .filter(|platform| !declaration.macos_preflight.uses_mini() || *platform != Platform::Macos)
         .collect()
 }
 
@@ -413,11 +505,11 @@ fn check_help() -> String {
     let examples = ["release check"];
     Help::new(
         "release check",
-        "Check the integration branch HEAD already on origin. Resume a matching GitHub run or dispatch release.preflightWorkflow. When release.macosPreflight is mini, run the macOS check on mini.",
+        "Check the integration branch HEAD already on origin. Resume a matching GitHub run or dispatch release.preflightWorkflow. When release.macosPreflight is mini or mini-only, run the macOS check on mini.",
         "waits for the required GitHub jobs up to CI_WAIT; waits for the mini command when selected",
         "dispatches the declared GitHub workflow only when no matching run exists or the latest matching run completed without success; for mini creates a temporary remote worktree and stores the result in the common Git directory",
     )
-    .exit("0 when all required checks succeed; 1 when the declaration, origin HEAD, GitHub jobs, mini execution, or result record cannot be verified")
+    .exit("0 success; 1 failed check; 2 invalid declaration, SHA or result; 75 mini infrastructure unavailable")
     .examples(&examples)
     .render()
 }

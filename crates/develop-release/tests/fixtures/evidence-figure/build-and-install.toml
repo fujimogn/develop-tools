@@ -1,0 +1,14 @@
+kind = "layout"
+title = "dev"
+subtitle = "v0.4.5 のビルドと版別導入"
+caption = "ビルドした CLI と USI を同じ公開版のディレクトリへ置く。"
+
+[[regions]]
+role = "working"
+name = "作業領域"
+boxes = ["専用 checkout", "checkout 外の target"]
+
+[[regions]]
+role = "persistent"
+name = "版別導入"
+boxes = ["版別の CLI・USI", "切替先を指す current"]

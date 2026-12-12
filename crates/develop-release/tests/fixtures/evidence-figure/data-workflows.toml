@@ -1,0 +1,14 @@
+kind = "layout"
+title = "学習素材と問題集"
+subtitle = "2つの工程"
+caption = "各工程は上から順に進め、結果と根拠を記録する。"
+
+[[regions]]
+role = "working"
+name = "学習素材の準備"
+boxes = ["外部 AI 取得", "↓ 対局生成", "↓ 教師評価", "↓ 選別・変換・分割"]
+
+[[regions]]
+role = "persistent"
+name = "問題集の検証"
+boxes = ["問題集の収集", "↓ 正解の検証"]

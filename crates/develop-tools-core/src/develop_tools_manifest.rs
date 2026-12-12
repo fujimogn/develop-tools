@@ -109,6 +109,20 @@ impl Platform {
     }
 }
 
+/// Release の macOS 検査を担当する入口。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MacosPreflight {
+    Github,
+    Mini,
+    MiniOnly,
+}
+
+impl MacosPreflight {
+    pub fn uses_mini(self) -> bool {
+        matches!(self, Self::Mini | Self::MiniOnly)
+    }
+}
+
 /// staged の ADR 検査が照合する番号の契約。欄の無い配列は空として読む。
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct AdrContract {
@@ -117,15 +131,22 @@ pub struct AdrContract {
     pub sanitized_numbers: Vec<u32>,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PlatformCheck {
+    #[serde(alias = "generic_cpu")]
     pub generic_cpu: bool,
     /// 1 つの path か重複の無い空でない配列で宣言し、読んだ後は常に配列。
+    #[serde(alias = "cargo_workspaces")]
     pub cargo_workspaces: Vec<String>,
     pub bun: bool,
     pub setup: Option<String>,
     /// `--run-ignored only` で続けて回す ignored test の nextest の filterset。
+    #[serde(alias = "run_ignored")]
     pub run_ignored: Option<String>,
+    /// Repo root で起動する検査入口。先頭は実行ファイルで、残りはそのまま引数に渡す。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<Vec<String>>,
 }
 
 /// 軽い CI（`ci-develop.yml` の標準の区画）の宣言。repo の中身の事実なので repo が書き、
@@ -281,7 +302,7 @@ pub struct Declaration {
     pub platforms: Vec<Platform>,
     pub platform_check: PlatformCheck,
     pub preflight_workflow: Option<String>,
-    pub macos_preflight_on_mini: bool,
+    pub macos_preflight: MacosPreflight,
     pub release: Option<Value>,
     pub changelog_stamp: bool,
     pub changelog_from_git_log: bool,
@@ -937,18 +958,23 @@ pub fn declaration(value: &Value) -> Result<Declaration, String> {
             return Err("platforms を宣言するときは release.preflightWorkflow も必要です".into());
         }
     }
-    let macos_preflight_on_mini = match release
+    let macos_preflight = match release
         .as_ref()
         .and_then(|value| value.get("macosPreflight"))
     {
-        None => false,
-        Some(Value::String(value)) if value == "github" => false,
+        None => MacosPreflight::Github,
+        Some(Value::String(value)) if value == "github" => MacosPreflight::Github,
         Some(Value::String(value)) if value == "mini" && platforms.contains(&Platform::Macos) => {
-            true
+            MacosPreflight::Mini
+        }
+        Some(Value::String(value))
+            if value == "mini-only" && platforms.contains(&Platform::Macos) =>
+        {
+            MacosPreflight::MiniOnly
         }
         Some(_) => {
             return Err(
-                "release.macosPreflight は github か、macos を宣言した場合の mini にしてください"
+                "release.macosPreflight は github か、macos を宣言した場合の mini または mini-only にしてください"
                     .into(),
             );
         }
@@ -959,7 +985,36 @@ pub fn declaration(value: &Value) -> Result<Declaration, String> {
         Some(_) => return Err("不正な platformCheck".into()),
     };
     let field = |key: &str| platform_check.and_then(|check| check.get(key));
+    let command = if let Some(value) = field("command") {
+        if field("cargoWorkspace").is_some() || field("runIgnored").is_some() {
+            return Err(
+                "platformCheck.command は cargoWorkspace・runIgnored と併用できません".into(),
+            );
+        }
+        let invalid = "platformCheck.command は実行ファイルで始まる空でない文字列配列が必要です";
+        let argv = value
+            .as_array()
+            .ok_or(invalid)?
+            .iter()
+            .map(|arg| {
+                arg.as_str()
+                    .filter(|arg| !arg.contains('\0'))
+                    .map(str::to_owned)
+            })
+            .collect::<Option<Vec<_>>>()
+            .ok_or(invalid)?;
+        if argv
+            .first()
+            .is_none_or(|name| name.is_empty() || name.starts_with('-') || name.contains('='))
+        {
+            return Err(invalid.into());
+        }
+        Some(argv)
+    } else {
+        None
+    };
     let platform_check = PlatformCheck {
+        command,
         generic_cpu: generic_cargo_cpu(object.get("platformCheck"))?,
         cargo_workspaces: match field("cargoWorkspace") {
             None => vec![".".into()],
@@ -1004,7 +1059,7 @@ pub fn declaration(value: &Value) -> Result<Declaration, String> {
         platforms,
         platform_check,
         preflight_workflow,
-        macos_preflight_on_mini,
+        macos_preflight,
         release,
         release_notes,
         changelog_stamp,
@@ -1362,6 +1417,7 @@ mod tests {
         assert_eq!(
             declared.platform_check,
             PlatformCheck {
+                command: None,
                 generic_cpu: false,
                 cargo_workspaces: vec!["tools".into()],
                 bun: true,
@@ -1384,6 +1440,7 @@ mod tests {
         assert_eq!(
             declared.platform_check,
             PlatformCheck {
+                command: None,
                 generic_cpu: false,
                 cargo_workspaces: vec!["tools".into(), "packages/cli".into()],
                 bun: true,
@@ -1407,12 +1464,30 @@ mod tests {
     }
 
     #[test]
+    fn platform_check_preserves_command_argv() {
+        let check = json!({"command": ["cargo", "xtask", "check", "with space", ""]});
+        let declared = declaration(&json!({"platformCheck": check})).unwrap();
+        assert_eq!(
+            declared.platform_check.command.unwrap(),
+            ["cargo", "xtask", "check", "with space", ""]
+        );
+        for invalid in [
+            json!({"command": "cargo xtask check"}),
+            json!({"command": ["cargo"], "cargoWorkspace": "."}),
+            json!({"command": ["cargo"], "runIgnored": "all()"}),
+        ] {
+            assert!(declaration(&json!({"platformCheck": invalid})).is_err());
+        }
+    }
+
+    #[test]
     fn absent_declaration_has_no_platforms_and_default_check() {
         let declared = declaration(&json!({"version": "0.1.0"})).unwrap();
         assert!(declared.platforms.is_empty());
         assert_eq!(
             declared.platform_check,
             PlatformCheck {
+                command: None,
                 generic_cpu: false,
                 cargo_workspaces: vec![".".into()],
                 bun: false,

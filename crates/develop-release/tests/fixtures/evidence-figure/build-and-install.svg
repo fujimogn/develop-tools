@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="322" viewBox="0 0 720 322" role="img" aria-labelledby="title description">
+<title id="title">dev</title>
+<desc id="description">v0.4.5 のビルドと版別導入</desc>
+<rect x="1" y="1" width="718" height="320" rx="19" fill="#f8fafc" stroke="#94a3b8" stroke-width="2"/>
+<g font-family="'Hiragino Sans', 'Yu Gothic UI', 'Meiryo', 'Noto Sans CJK JP', 'Noto Sans JP', system-ui, sans-serif" fill="#18283a">
+<text x="32" y="47" font-size="24" font-weight="700">dev</text>
+<text x="32" y="74" font-size="16" fill="#475569">v0.4.5 のビルドと版別導入</text>
+<path d="M340 181H380" stroke="#64748b" stroke-width="2" stroke-dasharray="5 4"/>
+<rect x="32" y="101" width="308" height="160" rx="14" fill="#e4f4eb" stroke="#6b9d83" stroke-width="2"/>
+<text x="49" y="138" font-size="19" font-weight="700">作業領域</text>
+<rect x="49" y="151" width="274" height="36" rx="8" fill="#ffffff" stroke="#6b9d83"/>
+<text x="61" y="174" font-size="15" font-weight="600">専用 checkout</text>
+<rect x="49" y="201" width="274" height="36" rx="8" fill="#ffffff" stroke="#6b9d83"/>
+<text x="61" y="224" font-size="15" font-weight="600">checkout 外の target</text>
+<rect x="380" y="101" width="308" height="160" rx="14" fill="#e8eef6" stroke="#8298af" stroke-width="2"/>
+<text x="397" y="138" font-size="19" font-weight="700">版別導入</text>
+<rect x="397" y="151" width="274" height="36" rx="8" fill="#ffffff" stroke="#8298af"/>
+<text x="409" y="174" font-size="15" font-weight="600">版別の CLI・USI</text>
+<rect x="397" y="201" width="274" height="36" rx="8" fill="#ffffff" stroke="#8298af"/>
+<text x="409" y="224" font-size="15" font-weight="600">切替先を指す current</text>
+<text x="32" y="299" font-size="14" fill="#475569">ビルドした CLI と USI を同じ公開版のディレクトリへ置く。</text>
+</g>
+</svg>

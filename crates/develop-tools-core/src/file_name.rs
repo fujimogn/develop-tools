@@ -23,6 +23,7 @@ const END: &str = "<!-- END file-name-rules -->";
 const USAGE: &str = "Usage: develop-tools file-name check (--staged|--tracked) [--report] [--json]
        develop-tools file-name docs (--render | --check [path])
 Default: 現在の Git checkout を検査。docs --check の既定は docs/agents/develop-common-rules.md。
+check は両モードとも Git index から設定を読みます。fileNames を変えたら、.config/develop-tools.json を stage してから実行してください。
 Writes: なし。
 Exit: 0 成功、1 違反または表のずれ、2 引数・設定・Git の異常。--report は命名違反で停止しません。";
 

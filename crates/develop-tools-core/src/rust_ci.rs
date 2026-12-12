@@ -12,10 +12,44 @@ pub const CARGO_NEXTEST: &str = "cargo nextest run --workspace --locked --lib --
 
 pub const RUST_CACHE: &str =
     "Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3";
-const NEXTEST_INSTALL: &str =
-    "taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12";
+pub const NEXTEST_INSTALL: &str =
+    "taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0";
 const NEXTEST_VERSION: &str = "0.9.152";
 const TOOLCHAIN_CACHE: &str = "55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0";
+
+/// Update SHA-pinned nextest installer steps without changing any other bytes.
+pub fn with_current_nextest_install(workflow: &str) -> String {
+    const STEP: &str = "      - uses: ";
+    const ACTION: &str = "taiki-e/install-action@";
+    let mut updated = String::with_capacity(workflow.len());
+    for line in workflow.split_inclusive('\n') {
+        let pin = line
+            .strip_prefix(STEP)
+            .and_then(|line| line.strip_prefix(ACTION));
+        if pin
+            .and_then(|pin| pin.strip_suffix('\n'))
+            .and_then(|pin| pin.split_once(" # v"))
+            .is_some_and(|(sha, tag)| {
+                let mut version = tag.split('.');
+                sha.len() == 40
+                    && sha.bytes().all(|byte| byte.is_ascii_hexdigit())
+                    && (&mut version)
+                        .take(3)
+                        .filter(|field| {
+                            !field.is_empty() && field.bytes().all(|byte| byte.is_ascii_digit())
+                        })
+                        .count()
+                        == 3
+                    && version.next().is_none()
+            })
+        {
+            let _ = writeln!(updated, "{STEP}{NEXTEST_INSTALL}");
+        } else {
+            updated.push_str(line);
+        }
+    }
+    updated
+}
 
 /// Environment shared by the Cargo launchers for an opted-in repository.
 pub const GENERIC_CARGO_CPU_ENV: &str = "unset RUSTFLAGS\nexport CARGO_ENCODED_RUSTFLAGS=''";

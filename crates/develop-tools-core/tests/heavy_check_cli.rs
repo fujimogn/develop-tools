@@ -38,26 +38,28 @@ fn local_75_maps_to_one_but_ci_preserves_75() {
             .unwrap();
         assert_eq!(output.status.code(), Some(expected));
     }
-    for (cargo_jobs, nextest_threads, expected) in
-        [(None, None, "unset:unset"), (Some("3"), Some("5"), "3:5")]
-    {
-        assert_child_parallelism(cli(true), cargo_jobs, nextest_threads, expected);
+    for (cargo_jobs, nextest_threads, workers, expected) in [
+        (None, None, None, "unset:unset:unset"),
+        (Some("3"), Some("5"), Some("7"), "3:5:7"),
+    ] {
+        assert_child_parallelism(cli(true), cargo_jobs, nextest_threads, workers, expected);
     }
 }
 
 #[test]
 fn child_parallelism_defaults_to_eight_and_preserves_explicit_values() {
     let home = support::fixture();
-    for (cargo_jobs, nextest_threads, expected) in [
-        (None, None, "8:8"),
-        (Some("3"), None, "3:8"),
-        (None, Some("5"), "8:5"),
-        (Some("3"), Some("5"), "3:5"),
+    for (cargo_jobs, nextest_threads, workers, expected) in [
+        (None, None, None, "8:8:8"),
+        (Some("3"), None, None, "3:8:8"),
+        (None, Some("5"), None, "8:5:8"),
+        (Some("3"), Some("5"), Some("7"), "3:5:7"),
     ] {
         assert_child_parallelism(
             fixture_cli(home.path(), false),
             cargo_jobs,
             nextest_threads,
+            workers,
             expected,
         );
     }
@@ -73,20 +75,33 @@ fn account_parallelism_settings_are_overridden_independently() {
         r#"{"slots":1,"cargoBuildJobs":4,"nextestTestThreads":6}"#,
     )
     .unwrap();
-    assert_child_parallelism(fixture_cli(home.path(), false), None, None, "4:6");
-    assert_child_parallelism(fixture_cli(home.path(), false), Some("2"), None, "2:6");
-    assert_child_parallelism(fixture_cli(home.path(), false), None, Some("3"), "4:3");
+    for (cargo_jobs, nextest_threads, workers, expected) in [
+        (None, None, None, "4:6:6"),
+        (Some("2"), None, None, "2:6:6"),
+        (None, Some("3"), None, "4:3:6"),
+        (None, None, Some("7"), "4:6:7"),
+    ] {
+        assert_child_parallelism(
+            fixture_cli(home.path(), false),
+            cargo_jobs,
+            nextest_threads,
+            workers,
+            expected,
+        );
+    }
 }
 
 fn assert_child_parallelism(
     mut command: Command,
     cargo_jobs: Option<&str>,
     nextest_threads: Option<&str>,
+    workers: Option<&str>,
     expected: &str,
 ) {
     for (key, value) in [
         ("CARGO_BUILD_JOBS", cargo_jobs),
         ("NEXTEST_TEST_THREADS", nextest_threads),
+        ("DEVELOP_TEST_WORKERS", workers),
     ] {
         if let Some(value) = value {
             command.env(key, value);
@@ -99,7 +114,7 @@ fn assert_child_parallelism(
             "--",
             "/bin/sh",
             "-c",
-            r#"printf '%s:%s' "${CARGO_BUILD_JOBS-unset}" "${NEXTEST_TEST_THREADS-unset}""#,
+            r#"printf '%s:%s:%s' "${CARGO_BUILD_JOBS-unset}" "${NEXTEST_TEST_THREADS-unset}" "${DEVELOP_TEST_WORKERS-unset}""#,
         ])
         .output()
         .unwrap();
@@ -219,6 +234,114 @@ fn config_symlink_is_unavailable_instead_of_legacy_admission() {
     assert_eq!(output.status.code(), Some(75));
     assert!(output.stdout.is_empty());
     assert!(String::from_utf8_lossy(&output.stderr).contains("tests not run"));
+}
+
+#[test]
+fn status_observes_a_full_slot_without_registering_a_ticket() {
+    use develop_tools_core::heavy_check::queue::Ticket;
+    use std::io::Write as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+
+    let home = support::fixture();
+    let source = support::Source {
+        account: home.path().to_owned(),
+        home: None,
+    };
+    let first = state::prepare(&source, &StateLayout::default(), &NativeFilesystem).unwrap();
+    let data = first.path().to_owned();
+    let _slot = Ticket::register(first)
+        .unwrap()
+        .try_acquire()
+        .unwrap()
+        .unwrap();
+    let second = state::prepare(&source, &StateLayout::default(), &NativeFilesystem).unwrap();
+    let mut waiter = Ticket::register(second).unwrap();
+    assert!(waiter.try_acquire().unwrap().is_none());
+    let next = data.join("queue/next");
+    let sequence = std::fs::read(&next).unwrap();
+    let log = serde_json::json!({
+        "event": "acquired",
+        "runId": format!("{:x}-1", std::process::id()),
+        "timestampEpochMs": 1,
+        "repo": "test-repo",
+        "command": "cargo test",
+    })
+    .to_string();
+    let mut logfile = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(data.join("wait.jsonl"))
+        .unwrap();
+    writeln!(logfile, "{log}").unwrap();
+
+    let mut child =
+        supervisor::spawn(fixture_cli(home.path(), false).args(["status", "--json"])).unwrap();
+    if wait_for_child(&mut child).is_none() {
+        unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
+        let _ = child.wait();
+        panic!("status waited for the held slot");
+    }
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let snapshot: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(snapshot["slots"], 1);
+    assert_eq!(snapshot["waiting"], 1);
+    assert!(snapshot["headWaitMs"].is_u64());
+    assert_eq!(snapshot["running"].as_array().unwrap().len(), 1);
+    assert_eq!(snapshot["running"][0]["repo"], "test-repo");
+    assert_eq!(snapshot["running"][0]["command"], "cargo test");
+    assert!(snapshot["running"][0]["elapsedMs"].is_u64());
+    assert_eq!(std::fs::read(next).unwrap(), sequence);
+    assert_eq!(
+        std::fs::read_to_string(data.join("wait.jsonl")).unwrap(),
+        format!("{log}\n")
+    );
+    assert!(waiter.try_acquire().unwrap().is_none());
+}
+
+#[test]
+fn status_does_not_initialise_state() {
+    let home = support::fixture();
+    let output = fixture_cli(home.path(), false)
+        .args(["status", "--json"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let snapshot: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        snapshot,
+        serde_json::json!({
+            "slots": 1, "running": [], "waiting": 0, "headWaitMs": null
+        })
+    );
+    assert!(!home.path().join(".cache").exists());
+}
+
+#[test]
+fn explicit_separator_still_runs_a_payload_named_status() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let home = support::fixture();
+    let payload = home.path().join("status");
+    std::fs::write(
+        &payload,
+        "#!/bin/sh\n[ \"$1\" = \"--json\" ] && exit 37\nexit 38\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(payload, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let system = std::env::var_os("PATH").unwrap_or_default();
+    let path = std::env::join_paths(
+        std::iter::once(home.path().to_owned()).chain(std::env::split_paths(&system)),
+    )
+    .unwrap();
+    let output = fixture_cli(home.path(), false)
+        .env("PATH", path)
+        .args(["--", "status", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(37), "{output:?}");
 }
 
 #[test]
@@ -345,13 +468,15 @@ fn queued_head_rereads_slots_and_parallelism_without_losing_fifo_order() {
             .stdin(Stdio::piped())
             .env_remove("CARGO_BUILD_JOBS")
             .env_remove("NEXTEST_TEST_THREADS")
+            .env_remove("DEVELOP_TEST_WORKERS")
             .args(["--", "/bin/sh", "-c", script]);
         let reader = events(&mut command);
         let child = supervisor::spawn(&mut command).unwrap();
         (child, wait_until_queued(reader))
     };
-    let (mut first, first_ticket) =
-        spawn(r#"read release; printf '%s:%s' "$CARGO_BUILD_JOBS" "$NEXTEST_TEST_THREADS""#);
+    let (mut first, first_ticket) = spawn(
+        r#"read release; printf '%s:%s:%s' "$CARGO_BUILD_JOBS" "$NEXTEST_TEST_THREADS" "$DEVELOP_TEST_WORKERS""#,
+    );
     let (mut second, second_ticket) = spawn("printf second");
     let policy = home
         .path()
@@ -372,7 +497,7 @@ fn queued_head_rereads_slots_and_parallelism_without_losing_fifo_order() {
     assert!(first_ticket < second_ticket);
     assert!(younger_waited);
     assert!(admitted_with_legacy_held, "{output:?}");
-    assert_eq!(output.stdout, b"6:4");
+    assert_eq!(output.stdout, b"6:4:4");
     assert_eq!(next.stdout, b"second");
 }
 
@@ -613,19 +738,23 @@ fn headless_context_isolated_even_when_account_root_writable() {
     let root = support::fixture();
     let sandbox = support::directory(&root.path().join("sandbox"));
     let mut c = fixture_cli(root.path(), false);
-    c.env("HOME", &sandbox).args([
-        "--executor-context=headless-sandbox",
-        "--",
-        "/bin/sh",
-        "-c",
-        "printf body",
-    ]);
+    c.env("HOME", &sandbox)
+        .env_remove("NEXTEST_TEST_THREADS")
+        .env_remove("DEVELOP_TEST_WORKERS")
+        .args([
+            "--executor-context=headless-sandbox",
+            "--",
+            "/bin/sh",
+            "-c",
+            r#"printf '%s:%s' "${NEXTEST_TEST_THREADS-unset}" "${DEVELOP_TEST_WORKERS-unset}""#,
+        ]);
     let read = events(&mut c);
     let output = supervisor::spawn(&mut c)
         .unwrap()
         .wait_with_output()
         .unwrap();
     assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"8:8");
     let ev = read_events(read);
     assert_eq!(ev.last().unwrap()["context"], "headless-sandbox");
     assert_eq!(ev.last().unwrap()["isolated"], true);
@@ -715,7 +844,14 @@ fn unmapped_root_and_home_owners_warn_and_run_without_a_slot() {
             .arg("unmapped-ancestors")
             .env("GITHUB_ACTIONS", "false")
             .process_group(0)
-            .args(["--", "/bin/sh", "-c", "printf PAYLOAD_RAN; exit 37"])
+            .env_remove("NEXTEST_TEST_THREADS")
+            .env_remove("DEVELOP_TEST_WORKERS")
+            .args([
+                "--",
+                "/bin/sh",
+                "-c",
+                r#"printf 'PAYLOAD_RAN:%s:%s' "${NEXTEST_TEST_THREADS-unset}" "${DEVELOP_TEST_WORKERS-unset}"; exit 37"#,
+            ])
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         if let Some(marker) = marker {
@@ -725,7 +861,7 @@ fn unmapped_root_and_home_owners_warn_and_run_without_a_slot() {
         let output = command.output().unwrap();
         let stderr = String::from_utf8(output.stderr).unwrap();
         assert_eq!(output.status.code(), Some(37), "{stderr}");
-        assert_eq!(output.stdout, b"PAYLOAD_RAN");
+        assert_eq!(output.stdout, b"PAYLOAD_RAN:8:8");
         let warnings: Vec<_> = stderr
             .lines()
             .filter(|line| line.contains("warning:"))

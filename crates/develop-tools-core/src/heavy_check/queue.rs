@@ -311,6 +311,23 @@ fn remove(state: &State, name: &str, file: &File) -> Result<(), StateError> {
     }
     Ok(())
 }
+pub(super) fn observe(state: &State) -> Result<(usize, Option<std::time::SystemTime>), StateError> {
+    let mut waiting = 0;
+    let mut head_since = None;
+    for name in tickets(state)? {
+        let Some(file) = state.read_ticket(&name)? else {
+            continue;
+        };
+        if super::state::shared_lock_is_blocked(&file).map_err(|e| error(state, e))? {
+            if waiting == 0 {
+                head_since = file.metadata().and_then(|meta| meta.modified()).ok();
+            }
+            waiting += 1;
+        }
+    }
+    Ok((waiting, head_since))
+}
+
 fn tickets(state: &State) -> Result<Vec<String>, StateError> {
     // A fresh description avoids sharing directory offsets with I1's retained FD.
     let fd = unsafe {

@@ -1,4 +1,4 @@
-//! usage 台帳。行の形は `llm-api-entry` の台帳と同じ。置き場は呼び出し側が決める。
+//! LLM への送信を記録する usage 台帳。置き場は呼び出し側が決める。
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;

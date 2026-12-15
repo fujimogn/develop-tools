@@ -28,7 +28,12 @@ pub fn push_cli(args: &[String]) -> Result<(), String> {
     let root = crate::current_repo_root()?
         .ok_or_else(|| "Git repo の外では release push を実行できません".to_owned())?;
     let started = std::time::Instant::now();
-    run_release_push(&root, skip_ci, || started.elapsed(), std::thread::sleep)
+    run_release_push(
+        &root,
+        skip_ci,
+        || started.elapsed(),
+        ci_runs::cli_poll_sleep,
+    )
 }
 
 /// `release push` の本体。待ち時間は [`CI_WAIT`] だけを見る。

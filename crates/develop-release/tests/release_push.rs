@@ -129,6 +129,19 @@ json_run() {
 }
 
 case "$mode" in
+  transient-gh|persistent-gh)
+    count=0
+    while IFS= read -r line; do
+      case "$line" in
+        "gh run list "*) count=$((count + 1)) ;;
+      esac
+    done < "$log"
+    if [ "$mode" = persistent-gh ] || [ "$count" -eq 2 ]; then
+      echo "temporary CI lookup failure" >&2
+      exit 1
+    fi
+    printf '[%s]\n' "$(json_run 11 ci completed success)"
+    ;;
   tip-only)
     commit=$RELEASE_PUSH_TEST_MAIN_SHA
     printf '[%s]\n' "$(json_run 11 ci completed success)"
@@ -317,6 +330,7 @@ fn run_push(repo: &Repo, mode: &str, with_gh: bool, extra: &[&str]) -> Output {
         .arg("push")
         .args(extra)
         .current_dir(&repo.root)
+        .env("DEVELOP_RELEASE_TEST_FAST_POLL", "1")
         .env("PATH", path)
         .env("RELEASE_PUSH_TEST_LOG", &repo.log)
         .env("RELEASE_PUSH_TEST_GH_MODE", mode)
@@ -1101,6 +1115,27 @@ fn release_push_waits_until_every_push_run_succeeds() {
         .expect(&log);
     assert!(late5 < tag, "{log}");
     assert_eq!(remote_sha(&repo.root, "refs/tags/v0.1.1"), repo.release_sha);
+}
+
+#[test]
+fn release_push_retries_a_transient_ci_lookup_before_tagging() {
+    let (result, slept, repo) = run_with_clock("transient-gh");
+    assert!(result.is_ok(), "{:?}", result.err());
+    // The error interrupts the pair of matching observations.
+    assert_eq!(slept, 3 * develop_release::push::POLL_INTERVAL);
+    assert_eq!(remote_sha(&repo.root, "refs/tags/v0.1.1"), repo.release_sha);
+}
+
+#[test]
+fn release_push_keeps_the_ci_lookup_error_at_the_deadline() {
+    let (result, slept, repo) = run_with_clock("persistent-gh");
+    let error = result.expect_err("CI を確認できなければ tag を出さない");
+    assert!(
+        error.contains("CI の結論を確かめられません: temporary CI lookup failure"),
+        "{error}"
+    );
+    assert_eq!(slept, develop_release::push::CI_WAIT);
+    assert_eq!(remote_sha(&repo.root, "refs/tags/v0.1.1"), "");
 }
 
 #[test]

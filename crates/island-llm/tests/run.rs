@@ -120,13 +120,13 @@ fn an_unknown_purpose_is_rejected_before_op_and_the_api() {
 #[test]
 fn input_one_byte_over_the_limit_is_rejected_before_the_api() {
     let setup = Setup::new();
-    let transport = FixtureTransport::text("要約");
-    let limit = island_llm::purpose::find("digest")
-        .expect("digest purpose")
+    let transport = FixtureTransport::text(r#"{"summary":"要約","items":[]}"#);
+    let limit = island_llm::purpose::find("release-notes")
+        .expect("release-notes purpose")
         .max_input_bytes;
 
     let failure = run(
-        "digest",
+        "release-notes",
         &vec![b'a'; limit + 1],
         &key_ref(),
         &setup.runtime(&transport),
@@ -139,26 +139,13 @@ fn input_one_byte_over_the_limit_is_rejected_before_the_api() {
 
     // 上限ちょうどは通る。
     run(
-        "digest",
+        "release-notes",
         &vec![b'a'; limit],
         &key_ref(),
         &setup.runtime(&transport),
     )
     .expect("at the limit");
     assert_eq!(transport.calls.get(), 1);
-}
-
-#[test]
-fn a_line_with_a_line_break_is_rejected_after_one_usage_row() {
-    let setup = Setup::new();
-    let transport = FixtureTransport::text("一行目\n二行目");
-
-    let failure =
-        run("digest", b"text", &key_ref(), &setup.runtime(&transport)).expect_err("line break");
-
-    assert_eq!(failure.code(), "response_rejected");
-    assert_eq!(transport.calls.get(), 1);
-    assert_eq!(ledger_rows(&setup.ledger()).len(), 1);
 }
 
 #[test]
@@ -323,7 +310,7 @@ fn a_missing_service_account_token_is_key_missing_without_calling_op() {
     let mut runtime = setup.runtime(&transport);
     runtime.op_service_account_token = None;
 
-    let failure = run("digest", b"text", &key_ref(), &runtime).expect_err("no token");
+    let failure = run("release-notes", b"text", &key_ref(), &runtime).expect_err("no token");
 
     assert_eq!(failure.code(), "key_missing");
     assert!(!setup.op_was_called());
@@ -331,38 +318,26 @@ fn a_missing_service_account_token_is_key_missing_without_calling_op() {
 }
 
 #[test]
-fn a_successful_line_sends_the_table_row_once_and_records_usage() {
+fn successful_release_notes_records_usage_once() {
     let setup = Setup::new();
-    let transport = FixtureTransport::text("短い要約");
+    let transport = FixtureTransport::text(r#"{"summary":"短い要約","items":[]}"#);
 
     let output = run(
-        "digest",
+        "release-notes",
         "本文".as_bytes(),
         &key_ref(),
         &setup.runtime(&transport),
     )
     .expect("success");
 
-    assert_eq!(output, Output::Line("短い要約".to_owned()));
+    assert_eq!(
+        output,
+        Output::Json(serde_json::json!({"summary":"短い要約","items":[]}))
+    );
     assert_eq!(transport.calls.get(), 1);
-    let purpose = island_llm::purpose::find("digest").unwrap();
-    let body = transport.last_body.borrow().clone().unwrap();
-    assert_eq!(body["model"], purpose.model);
-    assert_eq!(
-        body,
-        serde_json::json!({
-            "model": purpose.model,
-            "max_tokens": 512,
-            "messages": [{"role": "user", "content": format!("{}本文", purpose.instruction)}],
-        })
-    );
-    assert_eq!(
-        body["messages"][0]["content"],
-        format!("{}本文", purpose.instruction)
-    );
     let rows = ledger_rows(&setup.ledger());
     assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0]["purpose"], "digest");
+    assert_eq!(rows[0]["purpose"], "release-notes");
     assert_eq!(rows[0]["request_id"], "req_fixture");
     assert_eq!(rows[0]["usage"]["output_tokens"], 3);
     assert!(
@@ -402,8 +377,13 @@ fn transport_failures_map_to_their_codes_and_are_not_retried() {
         let setup = Setup::new();
         let transport = FixtureTransport::with(reply);
 
-        let failure = run("digest", b"text", &key_ref(), &setup.runtime(&transport))
-            .expect_err("transport failure");
+        let failure = run(
+            "release-notes",
+            b"text",
+            &key_ref(),
+            &setup.runtime(&transport),
+        )
+        .expect_err("transport failure");
 
         assert_eq!(failure.code(), code);
         assert_eq!(transport.calls.get(), 1, "{code}: one attempt only");
@@ -424,7 +404,7 @@ fn an_estimate_over_the_cost_cap_is_not_sent() {
             purpose.max_cost_micro_usd
         );
     }
-    let purpose = island_llm::purpose::find("digest").unwrap();
+    let purpose = island_llm::purpose::find("release-notes").unwrap();
     let over = island_llm::purpose::Purpose {
         max_cost_micro_usd: purpose.estimate_micro_usd(4) - 1,
         ..*purpose

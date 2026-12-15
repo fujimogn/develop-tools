@@ -2,12 +2,18 @@
 //!
 //! git の起動は [`develop_core::git`] を通し、継いだ `GIT_*` を落とす。
 //! pre-commit が使う一時 index は `--index-file` で明示されたときだけ `GIT_INDEX_FILE` に入れる
-//! （`bin/check-staged-docs.ts` と同じ扱い）。
+//! （`check-staged-docs` と同じ扱い）。
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+
+const COMMIT_LINK_UNKNOWN: &str =
+    "commit link の object を一意に解決できません（未取得または不明）";
+const COMMIT_LINK_AMBIGUOUS: &str = "commit link の object を一意に解決できません（曖昧なprefix）";
+const COMMIT_LINK_NOT_COMMIT: &str = "commit link は commit 型の object を指してください";
+const COMMIT_LINK_NOT_ANCESTOR: &str = "commit link が検査対象 commit の祖先ではありません";
 
 /// 検査する repo（git の toplevel）。
 #[derive(Debug)]
@@ -199,8 +205,29 @@ impl Repo {
         if prefixes.is_empty() {
             return Ok(BTreeMap::new());
         }
-        let shallow = output_text(self.git().args(["rev-parse", "--is-shallow-repository"]))
-            .map_err(|_| "commit link の shallow 状態を確認できません".to_owned())?;
+        // Ask rev-parse about the object database, even when a hexadecimal ref
+        // has the same name as a prefix. cat-file alone can resolve that ref.
+        let batch = output_text(
+            self.git()
+                .args(["rev-parse", "--is-shallow-repository"])
+                .args(
+                    prefixes
+                        .iter()
+                        .map(|prefix| format!("--disambiguate={prefix}")),
+                ),
+        )
+        .ok();
+        let (shallow, objects) = match batch
+            .as_deref()
+            .map(|out| out.split_once('\n').unwrap_or((out, "")))
+        {
+            Some((flag @ ("true" | "false"), objects)) => (flag.to_owned(), Some(objects)),
+            _ => (
+                output_text(self.git().args(["rev-parse", "--is-shallow-repository"]))
+                    .map_err(|_| "commit link の shallow 状態を確認できません".to_owned())?,
+                None,
+            ),
+        };
         if shallow != "false" {
             return Err(
                 "commit link は shallow repository では検査できません（full historyが必要です）"
@@ -213,6 +240,108 @@ impl Repo {
         let basis = self
             .commit_oid(basis, "基準")
             .map_err(|_| "commit link の基準 commit を確認できません".to_owned())?;
+        if let Some(evidence) =
+            objects.and_then(|out| self.batched_commit_link_evidence(prefixes, &basis, out))
+        {
+            return Ok(evidence);
+        }
+        Ok(self.individual_commit_link_evidence(prefixes, &basis))
+    }
+
+    fn batched_commit_link_evidence(
+        &self,
+        prefixes: &BTreeSet<&str>,
+        basis: &str,
+        objects: &str,
+    ) -> Option<BTreeMap<String, Result<String, String>>> {
+        let mut candidates = BTreeSet::new();
+        for oid in objects.lines() {
+            if oid.len() != basis.len() || !valid_oid(oid) {
+                return None;
+            }
+            candidates.insert(oid);
+        }
+        let resolved: Vec<_> = prefixes
+            .iter()
+            .map(|&prefix| {
+                let mut matching = candidates
+                    .range(prefix..)
+                    .take_while(|oid| oid.starts_with(prefix));
+                let result = match (matching.next(), matching.next()) {
+                    (None, _) => Err(COMMIT_LINK_UNKNOWN.to_owned()),
+                    (Some(_), Some(_)) => Err(COMMIT_LINK_AMBIGUOUS.to_owned()),
+                    (Some(&oid), None) => Ok(oid),
+                };
+                (prefix, result)
+            })
+            .collect();
+        let oids: Vec<_> = resolved
+            .iter()
+            .filter_map(|(_, oid)| oid.as_ref().ok().copied())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let commit_types: BTreeMap<_, _> = oids
+            .iter()
+            .copied()
+            .zip(self.batch_commit_types(&oids)?)
+            .collect();
+        let commits: Vec<_> = commit_types
+            .iter()
+            .filter_map(|(&oid, &is_commit)| is_commit.then_some(oid))
+            .collect();
+        let mut outside = BTreeSet::new();
+        // The revision walk also emits intermediate commits outside the basis.
+        if !commits.is_empty() {
+            let output = output_text(
+                self.git()
+                    .args(["rev-list", "--not", basis, "--not"])
+                    .args(commits)
+                    .arg("--"),
+            )
+            .ok()?;
+            for oid in output.lines() {
+                if oid.len() != basis.len() || !valid_oid(oid) {
+                    return None;
+                }
+                if commit_types.contains_key(oid) {
+                    outside.insert(oid.to_owned());
+                }
+            }
+        }
+        // A date-skewed history can make rev-list report a true ancestor as outside.
+        // Confirm only those candidates, once per resolved OID.
+        let confirmed_outside: BTreeMap<_, _> = outside
+            .into_iter()
+            .map(|oid| {
+                let result = self.confirm_commit_link_ancestor(oid.clone(), basis);
+                (oid, result)
+            })
+            .collect();
+        Some(
+            resolved
+                .into_iter()
+                .map(|(prefix, oid)| {
+                    let evidence = oid.and_then(|oid| {
+                        if !commit_types[oid] {
+                            Err(COMMIT_LINK_NOT_COMMIT.to_owned())
+                        } else if let Some(result) = confirmed_outside.get(oid) {
+                            result.clone()
+                        } else {
+                            Ok(oid.to_owned())
+                        }
+                    });
+                    (prefix.to_owned(), evidence)
+                })
+                .collect(),
+        )
+    }
+
+    fn individual_commit_link_evidence(
+        &self,
+        prefixes: &BTreeSet<&str>,
+        basis: &str,
+    ) -> BTreeMap<String, Result<String, String>> {
         let resolved: Vec<_> = prefixes
             .iter()
             .map(|&prefix| (prefix, self.resolve_commit_link_prefix(prefix)))
@@ -225,7 +354,7 @@ impl Repo {
             .batch_commit_types(&oids)
             .unwrap_or_default()
             .into_iter();
-        Ok(resolved
+        resolved
             .into_iter()
             .map(|(prefix, oid)| {
                 let evidence = oid.and_then(|oid| {
@@ -235,13 +364,13 @@ impl Repo {
                         None => self.is_commit_object(&oid)?,
                     };
                     if !is_commit {
-                        return Err("commit link は commit 型の object を指してください".to_owned());
+                        return Err(COMMIT_LINK_NOT_COMMIT.to_owned());
                     }
-                    self.confirm_commit_link_ancestor(oid, &basis)
+                    self.confirm_commit_link_ancestor(oid, basis)
                 });
                 (prefix.to_owned(), evidence)
             })
-            .collect())
+            .collect()
     }
 
     fn resolve_commit_link_prefix(&self, prefix: &str) -> Result<String, String> {
@@ -251,11 +380,12 @@ impl Repo {
         )
         .map_err(|_| "commit link の object を一意に解決できません".to_owned())?;
         let mut objects = objects.lines();
-        let oid = objects.next().filter(|oid| valid_oid(oid)).ok_or_else(|| {
-            "commit link の object を一意に解決できません（未取得または不明）".to_owned()
-        })?;
+        let oid = objects
+            .next()
+            .filter(|oid| valid_oid(oid))
+            .ok_or_else(|| COMMIT_LINK_UNKNOWN.to_owned())?;
         if objects.next().is_some() {
-            return Err("commit link の object を一意に解決できません（曖昧なprefix）".to_owned());
+            return Err(COMMIT_LINK_AMBIGUOUS.to_owned());
         }
         Ok(oid.to_owned())
     }
@@ -301,7 +431,7 @@ impl Repo {
             .map_err(|_| "commit link の祖先検査を起動できません".to_owned())?;
         match out.status.code() {
             Some(0) => Ok(oid),
-            Some(1) => Err("commit link が検査対象 commit の祖先ではありません".to_owned()),
+            Some(1) => Err(COMMIT_LINK_NOT_ANCESTOR.to_owned()),
             _ => Err(format!(
                 "commit link の祖先を確認できません; {}",
                 develop_core::process::ChildFailure::from_output(&out)

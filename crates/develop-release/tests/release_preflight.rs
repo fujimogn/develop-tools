@@ -99,6 +99,10 @@ case "$1 ${2-}" in
     exit 0
     ;;
   "run view")
+    if [ "$mode" = job-transient ] && [ "$lists" = 1 ]; then
+      echo "temporary job lookup failure" >&2
+      exit 1
+    fi
     if [ "$mode" = mini ]; then
       printf '{"jobs":[{"databaseId":902,"name":"platform (linux)","status":"completed","conclusion":"success","url":"https://github.com/o/r/actions/runs/22/job/902"},{"databaseId":903,"name":"platform (macos)","status":"queued","conclusion":null,"url":"https://github.com/o/r/actions/runs/22/job/903"}]}\n'
       exit 0
@@ -114,8 +118,8 @@ case "$1 ${2-}" in
 esac
 
 case "$mode:$dispatched" in
-  mini:0) printf '[]\n' ;;
-  mini:1) printf '[%s]\n' "$(run 22 CI in_progress null)" ;;
+  mini:0|job-transient:0) printf '[]\n' ;;
+  mini:1|job-transient:1) printf '[%s]\n' "$(run 22 CI in_progress null)" ;;
   retry:0) printf '[%s]\n' "$(run 21 CI completed failure)" ;;
   retry:1) printf '[%s,%s]\n' "$(run 21 CI completed failure)" "$(run 22 CI completed success)" ;;
   regress:0) printf '[%s]\n' "$(run 21 CI completed success)" ;;
@@ -236,6 +240,7 @@ fn release_command(repo: &Repo, mode: &str, action: &str) -> Command {
     command
         .arg(action)
         .current_dir(&repo.root)
+        .env("DEVELOP_RELEASE_TEST_FAST_POLL", "1")
         .env("PATH", &repo.path)
         .env("HOME", home(repo))
         .env_remove("XDG_CONFIG_HOME")
@@ -296,7 +301,10 @@ impl Drop for EnvGuard {
 }
 
 fn run_with_clock(mode: &str) -> (Result<(), String>, std::time::Duration, Repo) {
-    let repo = setup(DECLARED);
+    run_repo_with_clock(setup(DECLARED), mode)
+}
+
+fn run_repo_with_clock(repo: Repo, mode: &str) -> (Result<(), String>, std::time::Duration, Repo) {
     let path = repo.path.clone();
     let _env = EnvGuard::set(&[
         ("PATH", path.as_os_str()),
@@ -535,10 +543,18 @@ fn release_check_works_without_version_files() {
     assert!(develop_release::version_files::VersionFiles::load(&repo.root).is_err());
     let output = run_check(&repo, "retry");
     assert!(output.status.success(), "{}", text(&output.stderr));
-    assert!(
-        log_lines(&repo).contains(&"gh workflow run platform-check.yml --ref develop".to_owned()),
-        "{:?}",
-        log_lines(&repo)
+    let lines = log_lines(&repo);
+    let dispatch = lines
+        .iter()
+        .position(|line| line == "gh workflow run platform-check.yml --ref develop")
+        .expect("workflow dispatch");
+    assert_eq!(
+        lines[dispatch + 1..]
+            .iter()
+            .filter(|line| line.starts_with("gh run list "))
+            .count(),
+        2,
+        "{lines:?}"
     );
 }
 
@@ -916,6 +932,26 @@ exit @EXIT@
 }
 
 #[test]
+fn mini_preflight_retries_a_transient_job_lookup_during_the_wait() {
+    let repo = setup(&DECLARED.replace(
+        r#""preflightWorkflow":"ci.yml""#,
+        r#""preflightWorkflow":"ci.yml","macosPreflight":"mini""#,
+    ));
+    use_github_origin(&repo);
+    write_mini_result(&repo, 0);
+    let (result, slept, repo) = run_repo_with_clock(repo, "job-transient");
+    assert!(result.is_ok(), "{:?}", result.err());
+    assert_eq!(slept, 2 * develop_release::push::POLL_INTERVAL);
+    assert_eq!(
+        log_lines(&repo)
+            .iter()
+            .filter(|line| line.as_str() == "gh run view 22 --json jobs")
+            .count(),
+        4,
+    );
+}
+
+#[test]
 fn mini_preflight_requires_ssh_success_even_when_github_is_green() {
     let repo = setup(&DECLARED.replace(
         r#""preflightWorkflow":"ci.yml""#,
@@ -1190,6 +1226,10 @@ fn platform_check_json_separates_transport_failure_and_unverified_native_results
 }
 
 fn mini_remote_fixture(manifest: &str) -> (Repo, PathBuf) {
+    mini_remote_fixture_with_threads(manifest, Some("3"))
+}
+
+fn mini_remote_fixture_with_threads(manifest: &str, threads: Option<&str>) -> (Repo, PathBuf) {
     let repo = mini_versioned_repo(manifest);
     let bare = repo.root.parent().unwrap().join("bare.git");
     let canonical = home(&repo).join("Develop/r");
@@ -1221,18 +1261,29 @@ fn mini_remote_fixture(manifest: &str) -> (Repo, PathBuf) {
         r#"#!/bin/sh
 if [ "$#" -gt 6 ]; then
   exec 7<"$0"
-  export DEVELOP_HEAVY_CHECK_SLOT_FD=7 NEXTEST_TEST_THREADS=3
+  export DEVELOP_HEAVY_CHECK_SLOT_FD=7 DEVELOP_TEST_WORKERS=5
+  FIXTURE_THREADS_SETUP
   export DEVELOP_HEAVY_CHECK_CONTROL_FD=8
 else
   [ "${DEVELOP_HEAVY_CHECK_SLOT_FD-}" = 7 ] || { echo 'nested slot marker missing' >&2; exit 42; }
-  [ "${NEXTEST_TEST_THREADS-}" = 3 ] || exit 43
+  [ "${NEXTEST_TEST_THREADS-}" = "FIXTURE_THREADS_VALUE" ] || exit 43
+  [ "${DEVELOP_TEST_WORKERS-}" = 5 ] || { echo 'test worker limit missing' >&2; exit 46; }
   [ -z "${DEVELOP_HEAVY_CHECK_CONTROL_FD+x}" ] || exit 44
   : <&7 || exit 45
   echo 'reused inherited slot' >&2
 fi
 shift
 exec "$@"
-"#,
+"#
+        .replace(
+            "FIXTURE_THREADS_SETUP",
+            &threads.map_or_else(
+                || "unset NEXTEST_TEST_THREADS".into(),
+                |threads| format!("export NEXTEST_TEST_THREADS={threads}"),
+            ),
+        )
+        .replace("FIXTURE_THREADS_VALUE", threads.unwrap_or_default())
+        .as_str(),
     );
     write_executable(
         &repo.path.join("uname"),
@@ -1342,37 +1393,60 @@ fn platform_check_reports_failed_host_toolchain_probe_as_infrastructure() {
 fn platform_check_runs_all_root_workspace_stages_with_a_working_repo_toolchain() {
     let manifest = MINI_ONLY.replace(
         r#""release":"#,
-        r#""platformCheck":{"cargoWorkspace":"."},"release":"#,
+        r#""platformCheck":{"cargoWorkspace":".","runIgnored":"kind(lib)"},"release":"#,
     );
-    let (repo, _) = mini_remote_fixture(&manifest);
-    write_executable(
-        &repo.path.join("cargo"),
-        r#"#!/bin/sh
+    let mut observed = Vec::new();
+    for threads in [Some("4"), Some("12"), None] {
+        let (repo, _) = mini_remote_fixture_with_threads(&manifest, threads);
+        write_executable(
+            &repo.path.join("cargo"),
+            r#"#!/bin/sh
 case "$*" in
     --version) if [ "$PWD" = / ]; then exit 1; else exit 0; fi ;;
     'clippy --workspace --all-targets --locked -- -D warnings'|\
-    'build --release --workspace --bins --locked'|\
-    'nextest run --workspace --locked --no-fail-fast --test-threads 8'|\
-    'test --doc --workspace --locked -- --test-threads 8')
+    'build --release --workspace --bins --locked')
+        test -f .config/develop-tools.json ;;
+    'nextest run --workspace --locked --no-fail-fast --test-threads '*|\
+    'test --doc --workspace --locked -- --test-threads '*)
+        printf 'fixture cargo: %s\n' "$*"
         test -f .config/develop-tools.json ;;
     *) exit 101 ;;
 esac
 "#,
-    );
-    let output = release_command(&repo, "noauth", "platform-check")
-        .args(["--target", "macos", "--sha", &repo.head, "--json"])
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "{}", text(&output.stderr));
-    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(result["native"]["target"], "aarch64-apple-darwin");
-    let stages = result["stages"].as_array().unwrap();
-    assert_eq!(stages.len(), 4);
-    for (stage, name) in stages.iter().zip(["clippy", "build", "nextest", "doc"]) {
-        assert_eq!(stage["workspace"], ".");
-        assert_eq!(stage["name"], name);
-        assert_eq!(stage["exit"], 0);
+        );
+        let output = release_command(&repo, "noauth", "platform-check")
+            .args(["--target", "macos", "--sha", &repo.head, "--json"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", text(&output.stderr));
+        let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(result["native"]["target"], "aarch64-apple-darwin");
+        let stages = result["stages"].as_array().unwrap();
+        assert_eq!(stages.len(), 5);
+        for (stage, name) in stages
+            .iter()
+            .zip(["clippy", "build", "nextest", "ignored", "doc"])
+        {
+            assert_eq!(stage["workspace"], ".");
+            assert_eq!(stage["name"], name);
+            assert_eq!(stage["exit"], 0);
+        }
+        observed.push(
+            text(&output.stderr)
+                .lines()
+                .filter_map(|line| line.strip_prefix("fixture cargo: "))
+                .map(str::to_owned)
+                .collect::<Vec<_>>(),
+        );
     }
+    let expected = ["4", "12", "8"].map(|threads| {
+        vec![
+            format!("nextest run --workspace --locked --no-fail-fast --test-threads {threads}"),
+            format!("nextest run --workspace --locked --no-fail-fast --test-threads {threads} --run-ignored only --no-tests=pass -E kind(lib)"),
+            format!("test --doc --workspace --locked -- --test-threads {threads}"),
+        ]
+    });
+    assert_eq!(observed, expected);
 }
 
 #[test]

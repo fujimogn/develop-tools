@@ -919,8 +919,10 @@ mod tests {
                 .iter()
                 .any(|finding| finding.message.contains("Release URL の宛先"))
         );
-        input.repo = Some("other/repo".to_owned());
-        assert!(check(&input).is_empty());
+        for origin in ["other/repo", "OTHER/REPO", "Other/Repo"] {
+            input.repo = Some(origin.to_owned());
+            assert!(check(&input).is_empty(), "{origin}");
+        }
     }
 
     #[test]
@@ -1058,6 +1060,8 @@ mod tests {
                 "新しい月から",
             ),
             ("\n## v0.1\n", "## YYYY-MM だけ"),
+            ("\n## 2026-13\n", "## YYYY-MM だけ"),
+            ("\n## 2026-09 extra\n", "## YYYY-MM だけ"),
             ("- 要約の無い項目\n", "- **成果（YYYY-MM-DD）**: 要約"),
             (
                 "- **月違い（2026-08-01）**: 本文。\n",

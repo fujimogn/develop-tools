@@ -80,19 +80,6 @@ impl Purpose {
 
 pub const PURPOSES: &[Purpose] = &[
     Purpose {
-        name: "digest",
-        model: "claude-haiku-4-5-20251001",
-        max_input_bytes: 24_576,
-        max_tokens: 512,
-        thinking: None,
-        input_micro_usd_per_mtok: 1_000_000,
-        output_micro_usd_per_mtok: 5_000_000,
-        price_tier: None,
-        max_cost_micro_usd: 1_000_000,
-        output: Shape::Line,
-        instruction: "以下の保守材料から人が確認する論点を日本語で一行に要約してください。材料にない事実は加えず、対応の実行を提案しないでください。\n\n",
-    },
-    Purpose {
         name: "release-notes",
         model: "claude-haiku-5-5",
         // 入力上限と料金段は独立。長い入力は上位単価で費用上限を検査する。

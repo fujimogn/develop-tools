@@ -1,6 +1,7 @@
 use super::CheckError;
 use crate::push::git_stdout;
 use develop_tools_core::develop_tools_manifest::PlatformCheck;
+use develop_tools_core::heavy_check::{Clock, MonotonicClock};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::fs::{self, File, OpenOptions};
@@ -15,6 +16,10 @@ pub(super) use bundle::Bundle;
 
 const SCRIPT: &str = include_str!("mini-macos.sh");
 const TARGET: &str = "aarch64-apple-darwin";
+const MINI_STARTED: &[u8] = b"develop-mini-slot-acquired-v1\n";
+const MINI_SLOT_WAIT: Duration = Duration::from_secs(2 * 60 * 60);
+const MINI_CHECK_BUDGET: Duration = Duration::from_secs(75 * 60);
+const SSH_POLL_INTERVAL: Duration = Duration::from_millis(100);
 
 #[derive(Debug, Deserialize, Serialize)]
 struct Stage {
@@ -420,6 +425,7 @@ impl MiniHost {
 enum SshError {
     Io(std::io::Error),
     Deadline,
+    SlotWaitDeadline,
 }
 
 impl From<std::io::Error> for SshError {
@@ -433,7 +439,14 @@ fn failed_ssh(error: SshError) -> (State, CheckError) {
         SshError::Deadline => (
             State::TimedOut,
             CheckError::from(
-                "mini: SSH 実行全体の期限を超えました。候補の検査をやり直してください".to_owned(),
+                "mini: 枠の取得後に候補の検査が期限を超えました。候補の検査をやり直してください"
+                    .to_owned(),
+            ),
+        ),
+        SshError::SlotWaitDeadline => (
+            State::Unavailable,
+            CheckError::unavailable(
+                "mini: 検査枠を待つ期限を超えました。release check をやり直してください",
             ),
         ),
         SshError::Io(error) => (
@@ -452,7 +465,13 @@ fn execute(
     // SSH uses the remote login shell. The program is quoted as a single argument;
     // the repo identity and object IDs are validated before constructing argv.
     let quote = |text: &str| format!("'{}'", text.replace('\'', "'\\''"));
-    let escaped_script = SCRIPT.replace('\\', "\\\\").replace('\n', "\\n");
+    // The selected remote payload starts only after run-heavy-check admits it.
+    // Use a frame on SSH stdout, before the JSON result. Keep stderr live.
+    let started = std::str::from_utf8(MINI_STARTED)
+        .expect("ASCII frame")
+        .trim_end_matches('\n');
+    let script = format!("printf '%s\\n' '{started}' || exit 74\n{SCRIPT}");
+    let escaped_script = script.replace('\\', "\\\\").replace('\n', "\\n");
     let script = format!("\"$(printf '%b' {})\"", quote(&escaped_script));
     let base = bundle.map_or("-", |bundle| bundle.base.as_str());
     let reference = quote(bundle.map_or("-", |bundle| bundle.reference.as_str()));
@@ -465,7 +484,7 @@ fn execute(
         Some(bundle) => Stdio::from(File::open(&bundle.path)?),
         None => Stdio::null(),
     };
-    let stdout = tempfile::tempfile()?;
+    let stdout = tempfile::NamedTempFile::new()?;
     let mut child = Command::new("ssh")
         .args([
             "-a",
@@ -481,31 +500,36 @@ fn execute(
             &remote,
         ])
         .stdin(stdin)
-        .stdout(Stdio::from(stdout.try_clone()?))
+        .stdout(Stdio::from(stdout.reopen()?))
         .stderr(Stdio::inherit())
         .spawn()?;
-    collect_ssh_output(&mut child, stdout, Duration::from_secs(75 * 60))
+    collect_ssh_output(&mut child, stdout.into_file(), &MonotonicClock::default())
 }
 
 fn collect_ssh_output(
     child: &mut std::process::Child,
     mut stdout: File,
-    budget: Duration,
+    clock: &dyn Clock,
 ) -> Result<std::process::Output, SshError> {
-    // Network keepalives do not bound a responsive but indefinitely stalled remote.
-    let deadline = Instant::now() + budget;
-    let status = loop {
-        if let Some(status) = child.try_wait()? {
-            break status;
+    let mut started = false;
+    let exit = wait_for_ssh(clock, || {
+        let status = child.try_wait()?;
+        if status.is_none() && !started {
+            started = read_start_frame(&mut stdout)?;
         }
-        if Instant::now() >= deadline {
+        Ok((status, started))
+    });
+    let status = match exit {
+        Ok(status) => status,
+        Err(error) => {
             let _ = child.kill();
             let _ = child.wait();
-            return Err(SshError::Deadline);
+            return Err(error);
         }
-        std::thread::sleep(Duration::from_millis(100));
     };
-    stdout.rewind()?;
+    if !read_start_frame(&mut stdout)? {
+        stdout.rewind()?;
+    }
     let mut bytes = Vec::new();
     stdout.take(1024 * 1024).read_to_end(&mut bytes)?;
     Ok(std::process::Output {
@@ -513,6 +537,43 @@ fn collect_ssh_output(
         stdout: bytes,
         stderr: Vec::new(),
     })
+}
+
+fn read_start_frame(stdout: &mut File) -> std::io::Result<bool> {
+    stdout.rewind()?;
+    let mut frame = [0; MINI_STARTED.len()];
+    match stdout.read_exact(&mut frame) {
+        Ok(()) => Ok(frame.as_slice() == MINI_STARTED),
+        Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+fn wait_for_ssh(
+    clock: &dyn Clock,
+    mut poll: impl FnMut() -> std::io::Result<(Option<std::process::ExitStatus>, bool)>,
+) -> Result<std::process::ExitStatus, SshError> {
+    // Keepalives cannot bound a responsive remote that is still queued.
+    let queue_deadline = clock.now() + MINI_SLOT_WAIT;
+    let mut check_deadline = None;
+    loop {
+        let (status, started) = poll()?;
+        if let Some(status) = status {
+            return Ok(status);
+        }
+        let now = clock.now();
+        if started && check_deadline.is_none() {
+            check_deadline = Some(now + MINI_CHECK_BUDGET);
+        }
+        if let Some(deadline) = check_deadline {
+            if now >= deadline {
+                return Err(SshError::Deadline);
+            }
+        } else if now >= queue_deadline {
+            return Err(SshError::SlotWaitDeadline);
+        }
+        clock.sleep(SSH_POLL_INTERVAL);
+    }
 }
 
 pub(super) fn valid_sha(sha: &str) -> bool {
@@ -678,16 +739,88 @@ pub(super) fn verify(
 mod tests {
     use super::*;
 
+    use std::cell::Cell;
+    use std::io::Write as _;
+    use std::os::unix::process::ExitStatusExt;
+
+    struct FakeClock {
+        now: Cell<Duration>,
+        step: Duration,
+    }
+    impl Clock for FakeClock {
+        fn now(&self) -> Duration {
+            self.now.get()
+        }
+
+        fn sleep(&self, _: Duration) {
+            self.now.set(self.now.get() + self.step);
+        }
+    }
+
+    fn fake_clock(step: Duration) -> FakeClock {
+        FakeClock {
+            now: Cell::new(Duration::ZERO),
+            step,
+        }
+    }
+
+    #[test]
+    fn waiting_more_than_75_minutes_can_still_succeed_within_the_check_budget() {
+        let clock = fake_clock(Duration::from_secs(60));
+        let acquired_at = Duration::from_secs(76 * 60);
+        let completed_at = acquired_at + Duration::from_secs(70 * 60);
+        let status = wait_for_ssh(&clock, || {
+            let now = clock.now();
+            Ok((
+                (now >= completed_at).then(|| std::process::ExitStatus::from_raw(0)),
+                now >= acquired_at,
+            ))
+        })
+        .unwrap();
+        assert!(status.success());
+        assert_eq!(clock.now(), completed_at);
+    }
+
     #[test]
     fn ssh_deadline_reaps_the_child_and_returns_a_candidate_failure() {
         let mut child = Command::new("sleep").arg("60").spawn().unwrap();
-        let output = tempfile::tempfile().unwrap();
-        let result = collect_ssh_output(&mut child, output, Duration::ZERO);
+        let mut output = tempfile::tempfile().unwrap();
+        output.write_all(MINI_STARTED).unwrap();
+        let result = collect_ssh_output(&mut child, output, &fake_clock(MINI_CHECK_BUDGET));
         let (state, error) = failed_ssh(result.unwrap_err());
         assert!(matches!(state, State::TimedOut));
         assert_eq!(error.exit_code(), 1);
-        assert!(error.to_string().contains("期限"));
+        assert!(error.to_string().contains("枠の取得後"));
         assert!(child.try_wait().unwrap().is_some());
+    }
+
+    #[test]
+    fn slot_wait_deadline_reaps_the_child_and_reports_unavailable() {
+        let mut child = Command::new("sleep").arg("60").spawn().unwrap();
+        let output = tempfile::tempfile().unwrap();
+        let result = collect_ssh_output(&mut child, output, &fake_clock(MINI_SLOT_WAIT));
+        let (state, error) = failed_ssh(result.unwrap_err());
+        assert!(matches!(state, State::Unavailable));
+        assert_eq!(error.exit_code(), 75);
+        assert!(error.to_string().contains("検査枠を待つ期限"));
+        assert!(child.try_wait().unwrap().is_some());
+    }
+
+    #[test]
+    fn the_start_frame_is_removed_from_the_candidate_result() {
+        let stdout = tempfile::NamedTempFile::new().unwrap();
+        let mut child = Command::new("/bin/sh")
+            .args([
+                "-c",
+                "printf '%s\\n' 'develop-mini-slot-acquired-v1' '{\"result\":true}'",
+            ])
+            .stdout(Stdio::from(stdout.reopen().unwrap()))
+            .spawn()
+            .unwrap();
+        let result =
+            collect_ssh_output(&mut child, stdout.into_file(), &MonotonicClock::default()).unwrap();
+        assert_eq!(result.status.code(), Some(0));
+        assert_eq!(result.stdout, b"{\"result\":true}\n");
     }
 
     #[test]

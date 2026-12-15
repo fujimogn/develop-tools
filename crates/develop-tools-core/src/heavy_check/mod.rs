@@ -53,6 +53,7 @@ pub mod supervisor;
 
 pub mod inherited;
 
+mod status;
 pub mod terminal;
 mod wait_log;
 
@@ -87,7 +88,7 @@ pub fn run(
         print!(
             "{}",
             crate::cli_help::Help::new(
-                "run-heavy-check [--executor-context=headless-sandbox] [--] <command...>",
+                "run-heavy-check [--executor-context=headless-sandbox] [--] <command...> | run-heavy-check status [--json]",
                 "Run one heavy-check family with account-wide FIFO admission.",
                 "host slots from ~/.config/develop-tools/heavy-check-slot.json (OS account home); one slot if missing or unreadable; load is recorded only; warn and run without a slot when safe state cannot be prepared for a new check; GITHUB_ACTIONS=true runs directly",
                 "account cache tickets and locks, plus entry, wait time, one-minute load, and completion in ~/.cache/develop-tools/heavy-check/wait.jsonl; diagnostics on stderr only",
@@ -100,6 +101,9 @@ pub fn run(
     if args.first().is_some_and(|a| a == "--version") {
         println!("run-heavy-check {}", env!("CARGO_PKG_VERSION"));
         return 0;
+    }
+    if args.first().is_some_and(|arg| arg == "status") {
+        return status::run(&args[1..], source, hooks);
     }
     let mut command_args = args;
     if command_args.first().is_some_and(|arg| {
@@ -501,6 +505,7 @@ fn worker(
         for (key, value) in [
             ("CARGO_BUILD_JOBS", admission.cargo_build_jobs),
             ("NEXTEST_TEST_THREADS", admission.nextest_test_threads),
+            ("DEVELOP_TEST_WORKERS", admission.nextest_test_threads),
         ] {
             if std::env::var_os(key).is_none() {
                 command.env(key, value.to_string());

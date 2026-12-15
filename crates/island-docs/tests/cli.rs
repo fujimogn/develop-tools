@@ -2432,6 +2432,49 @@ fn commit_links_local_staged_then_integration_ci_and_snapshot_boundaries() {
 }
 
 #[test]
+fn commit_links_accept_an_ancestor_with_a_newer_commit_date() {
+    let repo = linked_repo();
+    let root = repo.path();
+    git(root, &["config", "core.commitGraph", "false"]);
+    let commit_at = |date: &str| {
+        let mut command = Command::new("git");
+        develop_core::strip_git_env(&mut command);
+        let output = command
+            .current_dir(root)
+            .env("GIT_AUTHOR_DATE", date)
+            .env("GIT_COMMITTER_DATE", date)
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "core.hooksPath=/dev/null",
+                "commit",
+                "--allow-empty",
+                "-qm",
+                date,
+            ])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", stderr(&output));
+    };
+    commit_at("@1700000000 +0000");
+    commit_at("@1700000100 +0000");
+    let ancestor = head(root);
+    for offset in 1..=10 {
+        commit_at(&format!("@{} +0000", 1600000000 + offset));
+    }
+
+    git(root, &["merge-base", "--is-ancestor", &ancestor, "HEAD"]);
+    stage_commit_link(root, &commit_link(&ancestor));
+    let output = run(root, &["--staged"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+}
+
+#[test]
 fn commit_links_reject_other_branch_rewritten_history_and_cherry_pick_source() {
     let dir = linked_repo();
     let d = dir.path();
@@ -2543,6 +2586,85 @@ fn write_git_object(dir: &Path, text: &str) -> String {
     let out = child.wait_with_output().unwrap();
     assert!(out.status.success());
     String::from_utf8(out.stdout).unwrap().trim().to_owned()
+}
+
+#[test]
+fn commit_links_batch_git_calls_without_resolving_ref_names() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let repo = linked_repo();
+    let d = repo.path();
+    let basis = head(d);
+    let previous = write_git_object(d, "changelog-prefix-16584");
+    let other = write_git_object(d, "changelog-prefix-26430");
+    let prefix = &previous[..7];
+    assert_eq!(prefix, &other[..7]);
+    git(d, &["tag", prefix, &previous]);
+    write(
+        d,
+        "CHANGELOG.md",
+        &format!(
+            "# Changelog\n\n> 古い分は git 履歴に任せる。\n\n## 2026-09\n\n- **成果（2026-09-30）**: 要約。 {}\n- **成果（2026-09-30）**: 要約。 {}\n",
+            commit_link(prefix),
+            commit_link(&basis),
+        ),
+    );
+    git(d, &["add", "CHANGELOG.md"]);
+
+    write(
+        d,
+        "shim/git",
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$DOCS_TEST_TRACE\"\nif [ \"${DOCS_TEST_FAIL_REV_LIST:-0}\" = 1 ] && [ \"$1\" = rev-list ]; then exit 3; fi\nPATH=$DOCS_TEST_PATH exec git \"$@\"\n",
+    );
+    fs::set_permissions(d.join("shim/git"), fs::Permissions::from_mode(0o755)).unwrap();
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let trace = d.join("git-trace");
+    let mut command = Command::new(BIN);
+    develop_core::strip_git_env(&mut command);
+    command
+        .arg("--tracked")
+        .current_dir(d)
+        .env("DOCS_TEST_PATH", &path)
+        .env("DOCS_TEST_TRACE", &trace)
+        .env(
+            "PATH",
+            std::env::join_paths(
+                std::iter::once(d.join("shim")).chain(std::env::split_paths(&path)),
+            )
+            .unwrap(),
+        );
+    let output = command.output().unwrap();
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    assert_eq!(
+        stderr(&output),
+        "develop-docs-check: CHANGELOG.md:7: [changelog] commit link の object を一意に解決できません（曖昧なprefix）\ndevelop-docs-check: 1 件の問題があります\n",
+    );
+    let calls = fs::read_to_string(trace).unwrap();
+    for operation in [
+        "--disambiguate=",
+        "cat-file --batch-check=",
+        "rev-list --not",
+    ] {
+        assert_eq!(
+            calls
+                .lines()
+                .filter(|line| line.contains(operation))
+                .count(),
+            1,
+            "{operation}: {calls}"
+        );
+    }
+    assert!(!calls.contains("merge-base --is-ancestor"), "{calls}");
+
+    let fallback = command
+        .env("DOCS_TEST_FAIL_REV_LIST", "1")
+        .output()
+        .unwrap();
+    assert_eq!(fallback.status.code(), output.status.code());
+    assert_eq!(fallback.stdout, output.stdout);
+    assert_eq!(fallback.stderr, output.stderr);
+    let calls = fs::read_to_string(d.join("git-trace")).unwrap();
+    assert!(calls.contains("merge-base --is-ancestor"), "{calls}");
 }
 
 #[test]

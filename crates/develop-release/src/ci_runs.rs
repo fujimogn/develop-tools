@@ -15,6 +15,18 @@ pub const CI_WAIT: Duration = Duration::from_secs(30 * 60);
 pub const POLL_INTERVAL: Duration = Duration::from_secs(5);
 pub const RUN_LIST_LIMIT: usize = 100;
 
+/// The opt-in applies only to the real sleep of debug binaries used in integration tests.
+pub(crate) fn cli_poll_sleep(step: Duration) {
+    #[cfg(debug_assertions)]
+    let step =
+        if std::env::var_os("DEVELOP_RELEASE_TEST_FAST_POLL").is_some_and(|value| value == "1") {
+            step.min(Duration::from_millis(20))
+        } else {
+            step
+        };
+    std::thread::sleep(step);
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 pub struct Run {
     #[serde(rename = "databaseId")]
@@ -152,42 +164,67 @@ where
     F: FnMut(&Run) -> Result<bool, ListError>,
 {
     let mut previous: Option<Vec<(u64, String, Option<String>)>> = None;
+    let mut reported_retry = false;
     let mut saw_run = false;
     let mut last_pending = Vec::new();
     loop {
-        let runs = list_runs(root, filter).map_err(WaitError::List)?;
-        validate(&runs).map_err(WaitError::Selection)?;
-        if !runs.is_empty() {
-            saw_run = true;
-        }
-        let mut pending = Vec::new();
-        for run in &runs {
-            if !settled(run).map_err(WaitError::List)? {
-                pending.push(run.clone());
+        let poll = (|| {
+            let runs = list_runs(root, filter).map_err(WaitError::List)?;
+            validate(&runs).map_err(WaitError::Selection)?;
+            if !runs.is_empty() {
+                saw_run = true;
             }
-        }
-        if !runs.is_empty() && pending.is_empty() {
-            let signature = signature_of(&runs);
-            if previous.as_ref() == Some(&signature) {
-                return Ok(runs);
+            let mut pending = Vec::new();
+            for run in &runs {
+                if !settled(run).map_err(WaitError::List)? {
+                    pending.push(run.clone());
+                }
             }
-            previous = Some(signature);
-        } else {
-            previous = None;
-            if !pending.is_empty() {
-                last_pending = pending;
+            Ok((runs, pending))
+        })();
+        let retry_error = match poll {
+            Ok((runs, pending)) => {
+                if !runs.is_empty() && pending.is_empty() {
+                    let signature = signature_of(&runs);
+                    if previous.as_ref() == Some(&signature) {
+                        return Ok(runs);
+                    }
+                    previous = Some(signature);
+                } else {
+                    previous = None;
+                    if !pending.is_empty() {
+                        last_pending = pending;
+                    }
+                }
+                None
             }
-        }
-        let timeout = || WaitError::Timeout {
-            saw_run,
-            pending: last_pending.clone(),
+            Err(WaitError::List(ListError::Gh(error))) if !error.not_found => {
+                // A failed poll interrupts the pair of matching observations.
+                previous = None;
+                Some(WaitError::List(ListError::Gh(error)))
+            }
+            Err(error) => return Err(error),
         };
-        if now() >= CI_WAIT {
-            return Err(timeout());
-        }
         let step = POLL_INTERVAL.min(CI_WAIT.saturating_sub(now()));
         if step.is_zero() {
-            return Err(timeout());
+            return Err(retry_error.unwrap_or(WaitError::Timeout {
+                saw_run,
+                pending: last_pending,
+            }));
+        }
+        if !reported_retry && let Some(WaitError::List(ListError::Gh(error))) = retry_error {
+            let reason = error
+                .message
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            let reason = if reason.is_empty() {
+                "gh のエラー詳細なし"
+            } else {
+                &reason
+            };
+            eprintln!("CI の照会に失敗しました: {reason}。次の周回で聞き直します。");
+            reported_retry = true;
         }
         sleep(step);
     }

@@ -75,7 +75,7 @@ pub fn check_cli(args: &[String]) -> Result<(), CheckError> {
     let root = crate::current_repo_root()?
         .ok_or_else(|| CheckError::invalid("Git repo の外では release check を実行できません"))?;
     let started = std::time::Instant::now();
-    run_check(&root, || started.elapsed(), std::thread::sleep)
+    run_check(&root, || started.elapsed(), ci_runs::cli_poll_sleep)
 }
 
 /// 既存の library 呼出側には、失敗の本文を返す。

@@ -240,6 +240,8 @@ relevant tests.
 shell 文字列へ変換せず実行する。wrapper は command の直前の `--` を一つだけ消費し、
 stdin（binary / push refs / TTY）と payload の stdout をそのまま渡す。
 binary の `--help` / `--version` は取得・状態作成を行わない。
+`run-heavy-check status [--json]` は OS アカウントの構成枠数、既存の lock で確認した実行中の検査と待ち件数、先頭の待ち時間を表示する。ticket の登録、枠の専有、状態ファイルの作成は行わない。
+JSON のキーは `slots`、`running`（各 `repo`・`command`・`elapsedMs`）、`waiting`、`headWaitMs`。既存ログに手掛かりが無い値は `null`。アカウント状態を読めない場合は exit 75、引数が不正な場合は exit 2。検査コマンド名が status の場合は従来どおり `run-heavy-check -- status` で渡せる。
 公開 Release の台帳に収録し、既存 resolver で次のように呼び出す。
 
 ```sh
@@ -256,9 +258,7 @@ run-heavy-check が一つだけ消費する。resolver 自体は固定版の取�
 account root の EROFS/EACCES/EPERM による fallback は、安全性の確認後に別の安全な HOME だけで行う。
 `--executor-context=headless-sandbox` は明示された executor の HOME に独立枠を作り、
 account root が書込可能でも host 共通保護とは数えない。`GITHUB_ACTIONS=true` は取得せず raw code を返す。
-子に渡す `CARGO_BUILD_JOBS` と `NEXTEST_TEST_THREADS` は、それぞれ呼び出し元の環境変数、
-機の設定、既定の `8` の順で決める。通常のホスト実行では OS アカウントの
-`~/.config/develop-tools/heavy-check-slot.json` に任意の正整数を追加できる。
+ローカルの子に渡す `CARGO_BUILD_JOBS`、`NEXTEST_TEST_THREADS`、`DEVELOP_TEST_WORKERS` は、変数ごとに呼び出し元の値、機の設定、既定の `8` の順で決める。通常のホスト実行では OS アカウントの `~/.config/develop-tools/heavy-check-slot.json` を読み、`CARGO_BUILD_JOBS` に `cargoBuildJobs`、残りの2変数に `nextestTestThreads` を使う。呼び出し元の `NEXTEST_TEST_THREADS` の指定は `DEVELOP_TEST_WORKERS` に影響しない。設定値は正整数。
 
 ```json
 {"slots": 1, "cargoBuildJobs": 6, "nextestTestThreads": 4}
@@ -271,6 +271,7 @@ account root が書込可能でも host 共通保護とは数えない。`GITHUB
 `GITHUB_ACTIONS=true` の場合、並列数の環境変数は呼び出し元の値をそのまま引き継ぐ。
 `CARGO_BUILD_JOBS` と `NEXTEST_TEST_THREADS` は、それぞれ repo の Cargo 設定と nextest の profile の値より優先される。
 Cargo の `--jobs` や nextest の `--test-threads` など、コマンドに指定した引数はそのまま渡す。
+`DEVELOP_TEST_WORKERS` は、1 つの検査が同時に走らせてよい試験のプロセスの合計を表す。試験を複数の shard に分ける呼び出し元も、同時に実行する試験プロセスの合計をこの値に収める。
 
 local の payload 75 は 1 に写し、signal は 128+signal とする。状態を用意できないときは
 `warning: ...; running without a slot` を出して従来の枠なし実行に進む。

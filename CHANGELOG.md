@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.36] - 2026-12-15
+
+### Added
+
+- Pass `DEVELOP_TEST_WORKERS` to local `run-heavy-check` children. It is the maximum total number of test processes a single check can run concurrently. The caller can override it independently, and the host's `nextestTestThreads` supplies the default when configured.
+- Add `run-heavy-check status [--json]`. It reports the configured slots, running checks, number of waiting checks and how long the first check in line has waited, without joining the queue or taking a slot. To run a command that is itself named `status`, use `run-heavy-check -- status`.
+
+### Changed
+
+- Verify CHANGELOG commit links in batches in `develop-docs-check`, so large changelogs no longer start Git once or more per link. The accepted and rejected links are unchanged.
+- Apply the host's test thread limit in the macOS check that `release check` and `release platform-check` run on mini, instead of a fixed limit of 8.
+
+### Fixed
+
+- Start the 75-minute limit of the mini macOS check when the check acquires a slot. Waiting for a slot has its own two-hour limit and exits with 75 (infrastructure unavailable) instead of failing the candidate.
+- Keep waiting for GitHub CI when a single `gh` query fails in `release check` or `release push`. The command reports the first failure, retries on the next poll within the existing limit, and fails if no result is available by then.
+
 ## [0.6.35] - 2026-12-15
 
 ### Added

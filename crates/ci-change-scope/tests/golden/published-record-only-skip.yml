@@ -1,4 +1,4 @@
-# <!-- BEGIN develop-tools:ci-develop:standard v1 sha256=340c68e58d945dca65964b54a44884b97806981c17242b12eecc06dfe9f57693 -->
+# <!-- BEGIN develop-tools:ci-develop:standard v1 sha256=8b07fae0d5ee6b29b2d10d82df56c19262a6aac34bc8a330067bd2bc7810a735 -->
 name: CI (develop)
 
 # develop の push と PR で走らせる軽い CI の標準の区画。develop-sync が .config/develop-tools.json の ci 宣言から作る。
@@ -67,7 +67,7 @@ jobs:
           gitleaks git . --redact --no-banner "$@" --log-opts=--all
       # 公開版の形: .config/develop-tools.json の版で固定した道具を入れ、変わった文書を見る。
       - name: Install develop tools
-        uses: fujimogn/develop-tools-action@abee45bc9bdfd37f5b19b7350dfeb9160e6154fb # v0.3.11
+        uses: fujimogn/develop-tools-action@580673a748158e54d5787b5ca90816434ce84a72 # v0.3.13
       - name: Check tracked documentation
         if: github.event_name == 'push'
         run: develop-docs-check --tracked
@@ -94,7 +94,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - id: scope-install
-        uses: fujimogn/develop-tools-action@abee45bc9bdfd37f5b19b7350dfeb9160e6154fb # v0.3.11
+        uses: fujimogn/develop-tools-action@580673a748158e54d5787b5ca90816434ce84a72 # v0.3.13
         continue-on-error: true
       - id: dependencies
         if: steps.scope-install.outcome == 'success'

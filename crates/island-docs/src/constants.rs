@@ -727,7 +727,7 @@ fn parse_exclusions(
 pub const ADR_DIR: &str = "docs/adr";
 /// ADR の置き場にあって ADR 本体ではない file。
 pub const ADR_NON_RECORD_FILES: &[&str] = &["README.md", "adr-template.md"];
-/// ADR の status 語彙（共通規約の `bin/_adr-standard-core.ts` にある `validStatus`）。後継は
+/// ADR の status 語彙。後継は
 /// [`ADR_SUPERSEDED_PREFIX`] に 4 桁の番号を続けた 1 語で書く（別キー `superseded-by` は使わない）。
 pub const ADR_STATUSES: &[&str] = &["proposed", "accepted", "rejected", "deprecated"];
 pub const ADR_SUPERSEDED_PREFIX: &str = "superseded by ADR-";

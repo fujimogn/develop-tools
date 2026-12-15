@@ -90,7 +90,6 @@ git -c core.hooksPath=/dev/null checkout --detach "$sha" >&2
 export GIT_CONFIG_GLOBAL=/dev/null
 [[ $(git rev-parse HEAD) == "$sha" ]]
 manifest=.config/develop-tools.json
-[[ -f $manifest ]] || manifest=.develop-tools.json
 cpu=$(jq -er '
   if (.platformCheck // {} | has("cpu") | not) then ""
   elif .platformCheck.cpu == "generic" then "generic"
@@ -165,6 +164,9 @@ run_candidate() {
   if [[ -n ${NEXTEST_TEST_THREADS-} ]]; then
     allowed_env+=(NEXTEST_TEST_THREADS="$NEXTEST_TEST_THREADS")
   fi
+  if [[ -n ${DEVELOP_TEST_WORKERS-} ]]; then
+    allowed_env+=(DEVELOP_TEST_WORKERS="$DEVELOP_TEST_WORKERS")
+  fi
   env -i "${allowed_env[@]}" "$@"
 }
 run_workspace() {
@@ -211,12 +213,13 @@ for phase in clippy build setup tests; do
         ;;
       build) run_stage "$workspace" build item run_workspace "$workspace" cargo build --release --workspace --bins --locked ;;
       tests)
-        run_stage "$workspace" nextest nextest run_workspace "$workspace" cargo nextest run --workspace --locked --no-fail-fast --test-threads 8
+        test_threads=${NEXTEST_TEST_THREADS:-8}
+        run_stage "$workspace" nextest nextest run_workspace "$workspace" cargo nextest run --workspace --locked --no-fail-fast --test-threads "$test_threads"
         if [[ $failed == 0 && -n $ignored ]]; then
-          run_stage "$workspace" ignored nextest run_workspace "$workspace" cargo nextest run --workspace --locked --no-fail-fast --test-threads 8 --run-ignored only --no-tests=pass -E "$ignored"
+          run_stage "$workspace" ignored nextest run_workspace "$workspace" cargo nextest run --workspace --locked --no-fail-fast --test-threads "$test_threads" --run-ignored only --no-tests=pass -E "$ignored"
         fi
         if [[ $failed == 0 ]]; then
-          run_stage "$workspace" doc doc run_workspace "$workspace" cargo test --doc --workspace --locked -- --test-threads 8
+          run_stage "$workspace" doc doc run_workspace "$workspace" cargo test --doc --workspace --locked -- --test-threads "$test_threads"
         fi
         ;;
     esac

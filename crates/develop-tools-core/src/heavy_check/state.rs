@@ -9,7 +9,7 @@ use std::path::{Component, Path, PathBuf};
 
 pub const STATE_RELATIVE: &str = ".cache/develop-tools/heavy-check";
 pub const UNAVAILABLE_EXIT: i32 = 75;
-const WAIT_LOG_MAX_BYTES: u64 = 4 * 1024 * 1024;
+pub(super) const WAIT_LOG_MAX_BYTES: u64 = 4 * 1024 * 1024;
 const SLOT_LOCK: &str = "slot.lock";
 const QUEUE_LOCK: &str = "queue.lock";
 const QUEUE_DIRECTORY: &str = "queue";
@@ -605,15 +605,11 @@ fn open_home(
     Ok(state)
 }
 
-/// A write denial must not hide unsafe siblings that preparation never reached.
-/// This pass creates nothing and opens no lock for writing, so EROFS can still
-/// fall back after all existing state has been checked. Unreadable state fails
-/// closed: without inspecting it we cannot assert that it is safe.
-fn inspect_existing(
+fn open_existing_root(
     account: &Account,
     layout: &StateLayout,
     hooks: &impl FilesystemHooks,
-) -> Result<(), StateError> {
+) -> Result<Option<State>, StateError> {
     let mut state = open_home(&account.home, account.uid, layout, Scope::Host, hooks)?;
     for (index, part) in layout.relative.components().enumerate() {
         let Component::Normal(part) = part else {
@@ -624,7 +620,10 @@ fn inspect_existing(
             .map_err(|_| unsafe_path(&layout.relative, UnsafeReason::InvalidPath))?;
         match stat_at(&state.entries[parent].file, &name) {
             Ok(_) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return state.validate(hooks),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                state.validate(hooks)?;
+                return Ok(None);
+            }
             Err(error) => {
                 return Err(state.checked_io_error(
                     &state.entries[parent].path.join(part),
@@ -644,6 +643,21 @@ fn inspect_existing(
             hooks,
         )?;
     }
+    Ok(Some(state))
+}
+
+/// A write denial must not hide unsafe siblings that preparation never reached.
+/// This pass creates nothing and opens no lock for writing, so EROFS can still
+/// fall back after all existing state has been checked. Unreadable state fails
+/// closed: without inspecting it we cannot assert that it is safe.
+fn inspect_existing(
+    account: &Account,
+    layout: &StateLayout,
+    hooks: &impl FilesystemHooks,
+) -> Result<(), StateError> {
+    let Some(mut state) = open_existing_root(account, layout, hooks)? else {
+        return Ok(());
+    };
     let root = state.entries.len() - 1;
     let mut snapshots = Vec::new();
     for (name, policy) in [
@@ -675,6 +689,83 @@ fn inspect_existing(
         }
     }
     Ok(())
+}
+
+pub(super) struct Observation {
+    pub busy_slots: usize,
+    pub waiting: usize,
+    pub head_since: Option<std::time::SystemTime>,
+    pub logs: Vec<File>,
+}
+
+pub(super) fn observe(
+    source: &impl AccountSource,
+    hooks: &impl FilesystemHooks,
+) -> Result<Observation, StateError> {
+    let mut observed = Observation {
+        busy_slots: 0,
+        waiting: 0,
+        head_since: None,
+        logs: Vec::new(),
+    };
+    let Some(mut state) = open_existing_root(&source.account()?, &StateLayout::default(), hooks)?
+    else {
+        return Ok(observed);
+    };
+    let root = state.entries.len() - 1;
+    for number in 1..=u8::MAX {
+        let name = if number == 1 {
+            SLOT_LOCK.to_owned()
+        } else {
+            format!("slot-{number}.lock")
+        };
+        let Some(slot) = state.open_readonly(root, &name)? else {
+            break;
+        };
+        if shared_lock_is_blocked(&slot).map_err(|error| io_error(&state.path, error))? {
+            observed.busy_slots += 1;
+        }
+    }
+    match state.add_at(
+        root,
+        QUEUE_DIRECTORY.as_ref(),
+        Policy::Private,
+        false,
+        hooks,
+    ) {
+        Ok(queue) => {
+            state.queue = queue;
+            (observed.waiting, observed.head_since) = super::queue::observe(&state)?;
+        }
+        Err(StateError::Io { error, .. }) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    // Replay the previous segment before the current one.
+    for name in ["wait.jsonl.1", "wait.jsonl"] {
+        if let Some(file) = state.open_readonly(root, name)? {
+            observed.logs.push(file);
+        }
+    }
+    state.validate(hooks)?;
+    Ok(observed)
+}
+
+/// A fresh read-only descriptor probes a shared lock, never claiming an
+/// exclusive slot or a place in the queue. The probe ends before returning.
+pub(super) fn shared_lock_is_blocked(file: &File) -> io::Result<bool> {
+    let fd = file.as_raw_fd();
+    if unsafe { libc::flock(fd, libc::LOCK_SH | libc::LOCK_NB) } == 0 {
+        if unsafe { libc::flock(fd, libc::LOCK_UN) } == 0 {
+            return Ok(false);
+        }
+        return Err(io::Error::last_os_error());
+    }
+    let error = io::Error::last_os_error();
+    if error.kind() == io::ErrorKind::WouldBlock {
+        Ok(true)
+    } else {
+        Err(error)
+    }
 }
 
 fn prepare_at(
@@ -730,6 +821,49 @@ fn prepare_at(
 }
 
 impl State {
+    pub(super) fn read_ticket(&self, name: &str) -> Result<Option<File>, StateError> {
+        self.open_readonly(self.queue, name)
+    }
+
+    fn open_readonly(&self, parent: usize, name: &str) -> Result<Option<File>, StateError> {
+        let parent = &self.entries[parent];
+        let path = parent.path.join(name);
+        let name = CString::new(name).map_err(|_| unsafe_path(&path, UnsafeReason::InvalidPath))?;
+        let before = match stat_at(&parent.file, &name) {
+            Ok(stat) => stat,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(io_error(&path, error)),
+        };
+        check_stat(&path, &before, Policy::Lock, self.uid, &NativeFilesystem)?;
+        let fd = unsafe {
+            libc::openat(
+                parent.file.as_raw_fd(),
+                name.as_ptr(),
+                libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK,
+            )
+        };
+        if fd < 0 {
+            let error = io::Error::last_os_error();
+            return if error.kind() == io::ErrorKind::NotFound {
+                Ok(None)
+            } else {
+                Err(io_error(&path, error))
+            };
+        }
+        // SAFETY: openat returned a new, owned descriptor.
+        let file = unsafe { File::from_raw_fd(fd) };
+        let metadata = file.metadata().map_err(|error| io_error(&path, error))?;
+        // A waiter can unlink its ticket after the open; that ticket is gone, not unsafe.
+        if metadata.nlink() == 0 {
+            return Ok(None);
+        }
+        check(&path, &metadata, Policy::Lock, self.uid, &NativeFilesystem)?;
+        if stat_identity(&before) != Identity::of(&metadata) {
+            return Err(unsafe_path(&path, UnsafeReason::Replaced));
+        }
+        Ok(Some(file))
+    }
+
     fn checked_io_error(
         &self,
         path: &Path,

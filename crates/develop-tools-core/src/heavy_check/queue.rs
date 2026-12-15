@@ -134,7 +134,20 @@ impl Ticket {
         &mut self.state
     }
     pub fn try_acquire(&mut self) -> Result<Option<Slot>, StateError> {
-        let _guard = Guard::lock(self.state.guard()).map_err(|e| error(&self.state, e))?;
+        self.try_acquire_with(|_| Ok(()))
+    }
+
+    pub(super) fn try_acquire_with(
+        &mut self,
+        refresh: impl FnOnce(&mut State) -> Result<(), StateError>,
+    ) -> Result<Option<Slot>, StateError> {
+        // The guard's open description stays alive while the head adds slot FDs.
+        let guard = self
+            .state
+            .guard()
+            .try_clone()
+            .map_err(|e| error(&self.state, e))?;
+        let _guard = Guard::lock(&guard).map_err(|e| error(&self.state, e))?;
         self.state.validate(&NativeFilesystem)?;
         same_entry(&self.state, &self.name, &self.file)?;
         for name in tickets(&self.state)? {
@@ -144,6 +157,11 @@ impl Ticket {
                     remove(&self.state, &name, &file)?;
                     continue;
                 }
+                return Ok(None);
+            }
+            refresh(&mut self.state)?;
+            self.state.validate(&NativeFilesystem)?;
+            if !below_slot_limit(&self.state)? {
                 return Ok(None);
             }
             let mut available = None;
@@ -172,6 +190,33 @@ impl Ticket {
         }
     }
 }
+/// A retired owner keeps its lock. Account for it before admitting new work
+/// on the active prefix. The queue guard prevents concurrent new admissions.
+fn below_slot_limit(state: &State) -> Result<bool, StateError> {
+    let busy = |file: &File| {
+        let probe = state.probe_slot(file).map_err(|e| error(state, e))?;
+        try_lock(&probe)
+            .map(|available| !available)
+            .map_err(|e| error(state, e))
+    };
+    let mut held = 0;
+    for file in state.retired_slots() {
+        held += usize::from(busy(file)?);
+        if held >= state.slot_count() {
+            return Ok(false);
+        }
+    }
+    if held > 0 {
+        for file in state.slots() {
+            held += usize::from(busy(file)?);
+            if held >= state.slot_count() {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
 impl Drop for Ticket {
     fn drop(&mut self) {
         if self.pending {

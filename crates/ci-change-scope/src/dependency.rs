@@ -457,8 +457,8 @@ impl Tree<'_> {
     }
 }
 
-// Both Python tomllib and the Rust resolver interpret this TOML 1.0 subset alike.
-// Keep newer syntax and executable mise declarations out of the proof.
+// Keep the proof within the input subset shared by both shipped CI steps and
+// the Rust resolver. Do not run arbitrary mise declarations in the proof.
 fn simple_mise_input(text: &str) -> bool {
     let bare = |value: &str| {
         !value.is_empty()
@@ -495,17 +495,22 @@ fn simple_mise_input(text: &str) -> bool {
     })
 }
 
+const PREVIOUS_BUN_RESOLVER: &str = include_str!("fixtures/previous-bun-version.txt");
+
 fn prove_bun_setup(
     tree: &Tree<'_>,
     resolver: &yaml_serde::Value,
     setup: &yaml_serde::Value,
 ) -> Result<String, String> {
-    let exact_resolver = resolver
-        .as_mapping()
-        .is_some_and(|fields| fields.len() == 3)
-        && resolver.get("name").and_then(yaml_serde::Value::as_str) == Some(bun_version::STEP_NAME)
-        && resolver.get("run").and_then(yaml_serde::Value::as_str)
-            == Some(bun_version::legacy_command(true).as_str());
+    let resolver_fields = resolver.as_mapping().map(|fields| fields.len());
+    let run = resolver.get("run").and_then(yaml_serde::Value::as_str);
+    let shell = resolver.get("shell").and_then(yaml_serde::Value::as_str);
+    let previous = resolver_fields == Some(3) && run == Some(PREVIOUS_BUN_RESOLVER);
+    let current = resolver_fields == Some(4)
+        && shell == Some("bash")
+        && run == Some(bun_version::fallback_command().as_str());
+    let exact_resolver = (previous || current)
+        && resolver.get("name").and_then(yaml_serde::Value::as_str) == Some(bun_version::STEP_NAME);
     let exact_setup = setup.as_mapping().is_some_and(|fields| fields.len() == 2)
         && setup.get("uses").and_then(yaml_serde::Value::as_str) == Some(bun_version::SETUP_ACTION)
         && setup

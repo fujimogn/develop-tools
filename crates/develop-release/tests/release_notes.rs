@@ -2811,7 +2811,7 @@ fn attribution_is_removed_from_the_sent_copy_in_both_extract_modes() {
         .to_string(),
     )
     .unwrap();
-    let op = attribution_fake_op().to_owned();
+    let op = std::path::PathBuf::from(ATTRIBUTION_FAKE_OP);
     for section in [None, Some("- 機能を追加（主体A決定）\n".to_owned())] {
         let extract = ReleaseExtract {
             previous: "v0.1.0".to_owned(),
@@ -2890,7 +2890,7 @@ fn attribution_fixture_body(
         config["release_notes_attribution_actors"] = actors;
     }
     std::fs::write(&path, config.to_string()).unwrap();
-    let op = attribution_fake_op().to_owned();
+    let op = std::path::PathBuf::from(ATTRIBUTION_FAKE_OP);
     let transport = LinkTransport {
         value: reply,
         input: Default::default(),
@@ -3308,7 +3308,7 @@ fn attribution_release_and_fixed_render_keep_original_files_tags_and_fallback_lo
         };
         let runtime = AiRuntime {
             home: env.path().join("home"),
-            op_program: attribution_fake_op().to_owned(),
+            op_program: ATTRIBUTION_FAKE_OP.into(),
             op_service_account_token: Some("fixture".to_owned()),
             transport: &transport,
         };
@@ -3349,20 +3349,10 @@ fn attribution_release_and_fixed_render_keep_original_files_tags_and_fallback_lo
     assert_eq!(git(root, &["cat-file", "tag", "v0.1.0"]), before_tag);
 }
 
-fn attribution_fake_op() -> &'static Path {
-    use std::os::unix::fs::PermissionsExt;
-    static OP: std::sync::OnceLock<(tempfile::TempDir, std::path::PathBuf)> =
-        std::sync::OnceLock::new();
-    OP.get_or_init(|| {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("fake-op");
-        std::fs::write(&path, "#!/bin/sh\nprintf 'fixture-key'\n").unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        (dir, path)
-    })
-    .1
-    .as_path()
-}
+const ATTRIBUTION_FAKE_OP: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/fixtures/fake-op-attribution.sh"
+);
 
 #[test]
 fn attribution_does_not_confuse_literal_url_apostrophes_with_link_titles() {

@@ -1,7 +1,7 @@
 //! Account-owned state. No environment path can change the host identity.
 use std::ffi::{CStr, CString, OsString};
 use std::fs::{File, Metadata, OpenOptions};
-use std::io;
+use std::io::{self, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
@@ -9,6 +9,7 @@ use std::path::{Component, Path, PathBuf};
 
 pub const STATE_RELATIVE: &str = ".cache/develop-tools/heavy-check";
 pub const UNAVAILABLE_EXIT: i32 = 75;
+const WAIT_LOG_MAX_BYTES: u64 = 4 * 1024 * 1024;
 const SLOT_LOCK: &str = "slot.lock";
 const QUEUE_LOCK: &str = "queue.lock";
 const QUEUE_DIRECTORY: &str = "queue";
@@ -166,6 +167,16 @@ pub enum Scope {
     Isolated { account_errno: i32 },
 }
 
+impl Scope {
+    pub(super) fn context(self) -> &'static str {
+        match self {
+            Self::Host => "host",
+            Self::HeadlessSandbox => "headless-sandbox",
+            Self::Isolated { .. } => "write-denial-fallback",
+        }
+    }
+}
+
 /// Core-only state-root injection. No production environment override exists.
 #[derive(Debug)]
 pub struct StateLayout {
@@ -276,6 +287,7 @@ pub struct State {
     entries: Vec<Entry>,
     slot: usize,
     extra_slots: Vec<usize>,
+    slot_count: u8,
     guard: usize,
     queue: usize,
 }
@@ -295,16 +307,55 @@ impl State {
         hooks: &impl FilesystemHooks,
     ) -> Result<(), StateError> {
         let root = self.entries[self.slot].parent;
-        for number in 2..=slots {
+        for number in (self.extra_slots.len() + 2)..=usize::from(slots) {
             let name = format!("slot-{number}.lock");
             let index = self.add_at(root, name.as_ref(), Policy::Lock, true, hooks)?;
             self.extra_slots.push(index);
+        }
+        self.slot_count = slots;
+        Ok(())
+    }
+
+    /// Slot files form a persistent contiguous prefix. Retired files are
+    /// opened without creating them so their owners can drain after a shrink.
+    pub(super) fn discover_retired_slots(
+        &mut self,
+        hooks: &impl FilesystemHooks,
+    ) -> Result<(), StateError> {
+        let root = self.entries[self.slot].parent;
+        for number in (self.extra_slots.len() + 2)..=usize::from(u8::MAX) {
+            let name = format!("slot-{number}.lock");
+            let component = CString::new(name.as_str()).expect("numeric slot name");
+            if stat_at(&self.entries[root].file, &component)
+                .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+            {
+                break;
+            }
+            match self.add_at(root, name.as_ref(), Policy::Lock, false, hooks) {
+                Ok(index) => self.extra_slots.push(index),
+                Err(StateError::Io { error, .. }) if error.kind() == io::ErrorKind::NotFound => {
+                    break;
+                }
+                Err(error) => return Err(error),
+            }
         }
         Ok(())
     }
 
     pub(super) fn slots(&self) -> impl Iterator<Item = &File> {
-        self.slot_entries().map(|entry| &entry.file)
+        self.slot_entries()
+            .take(usize::from(self.slot_count))
+            .map(|entry| &entry.file)
+    }
+
+    pub(super) fn retired_slots(&self) -> impl Iterator<Item = &File> {
+        self.slot_entries()
+            .skip(usize::from(self.slot_count))
+            .map(|entry| &entry.file)
+    }
+
+    pub(super) fn slot_count(&self) -> usize {
+        usize::from(self.slot_count)
     }
 
     fn slot_entries(&self) -> impl Iterator<Item = &Entry> {
@@ -336,22 +387,76 @@ impl State {
         Ok(probe)
     }
 
-    pub(super) fn open_wait_log(&mut self) -> Result<File, StateError> {
+    pub(super) fn append_wait_log(&mut self, line: &[u8]) -> Result<(), StateError> {
         let root = self.entries[self.slot].parent;
-        self.add_at(
-            root,
-            "wait.jsonl".as_ref(),
-            Policy::Lock,
-            true,
-            &NativeFilesystem,
-        )?;
-        let entry = self.entries.pop().expect("open log entry");
-        let fd = entry.file.as_raw_fd();
+        let lock = self.open_wait_file(root, "wait-log.lock")?;
+        // Log contention must not delay admission or completion.
+        if unsafe { libc::flock(lock.file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+            return Err(io_error(&lock.path, io::Error::last_os_error()));
+        }
+
+        let mut log = self.open_wait_file(root, "wait.jsonl")?;
+        let meta = log
+            .file
+            .metadata()
+            .map_err(|error| io_error(&log.path, error))?;
+        if meta.len().saturating_add(line.len() as u64) > WAIT_LOG_MAX_BYTES {
+            self.rotate_wait_log(root, &log)?;
+            log = self.open_wait_file(root, "wait.jsonl")?;
+        }
+        let fd = log.file.as_raw_fd();
         let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
         if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_APPEND) } < 0 {
-            return Err(io_error(&entry.path, io::Error::last_os_error()));
+            return Err(io_error(&log.path, io::Error::last_os_error()));
         }
-        Ok(entry.file)
+        log.file
+            .write_all(line)
+            .map_err(|error| io_error(&log.path, error))
+    }
+
+    fn open_wait_file(&mut self, root: usize, name: &str) -> Result<Entry, StateError> {
+        let before = self.entries.len();
+        let result = self.add_at(root, name.as_ref(), Policy::Lock, true, &NativeFilesystem);
+        // add_at can fail its final validation after adding the entry.
+        let entry = (self.entries.len() > before).then(|| self.entries.pop().expect("log entry"));
+        result.map(|_| entry.expect("validated log entry"))
+    }
+
+    fn rotate_wait_log(&self, root: usize, log: &Entry) -> Result<(), StateError> {
+        self.validate(&NativeFilesystem)?;
+        let root = &self.entries[root];
+        let current = stat_at(&root.file, &log.name).map_err(|error| io_error(&log.path, error))?;
+        check_stat(
+            &log.path,
+            &current,
+            Policy::Lock,
+            self.uid,
+            &NativeFilesystem,
+        )?;
+        if stat_identity(&current) != log.identity {
+            return Err(unsafe_path(&log.path, UnsafeReason::Replaced));
+        }
+        let previous = c"wait.jsonl.1";
+        let previous_path = root.path.join("wait.jsonl.1");
+        match stat_at(&root.file, previous) {
+            Ok(stat) => check_stat(
+                &previous_path,
+                &stat,
+                Policy::Lock,
+                self.uid,
+                &NativeFilesystem,
+            )?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(io_error(&previous_path, error)),
+        }
+        let directory = root.file.as_raw_fd();
+        // Renaming within the validated directory leaves open reader FDs intact.
+        if unsafe { libc::renameat(directory, log.name.as_ptr(), directory, previous.as_ptr()) }
+            != 0
+        {
+            return Err(io_error(&log.path, io::Error::last_os_error()));
+        }
+        Ok(())
     }
 
     pub fn guard(&self) -> &File {
@@ -485,6 +590,7 @@ fn open_home(
         }],
         slot: 0,
         extra_slots: Vec::new(),
+        slot_count: 1,
         guard: 0,
         queue: 0,
     };

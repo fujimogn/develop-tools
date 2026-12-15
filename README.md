@@ -264,6 +264,8 @@ account root が書込可能でも host 共通保護とは数えない。`GITHUB
 {"slots": 1, "cargoBuildJobs": 6, "nextestTestThreads": 4}
 ```
 
+ホストの FIFO の先頭は、枠を取るたびに同じファイルを読み直す。増枠は待機中の ticket にも反映され、子には取得時の並列数を渡す。縮小で範囲外になった枠は終了まで保持でき、新規は既存の保持数が新しい上限を下回ったときだけ上限内の枠を取る。登録後の不正・読取不能は最後に読めた有効値を保ち、ファイルが無ければ既定を使う。登録時に不正な設定は拒否する。
+
 旧版の `run-heavy-check` は追加キーを拒否するため、機の設定を編集する前に、その機で使う固定版も含めて対応版へ更新する。
 ローカルの隔離・枠なしの実行でも、未指定の値には `8` を渡す。
 `GITHUB_ACTIONS=true` の場合、並列数の環境変数は呼び出し元の値をそのまま引き継ぐ。
@@ -291,7 +293,12 @@ caller はこの open description を計測専用にし、wrapper は nonblockin
 `context` は `host/ci/headless-sandbox/write-denial-fallback/state-unavailable`。
 正常な exit 130 を signal 2 と推定しない。argv・環境値・接続情報は出力しない。
 閉鎖・満杯・無効な計測 FD は best effort で捨て、検査の終了値と deadline を変えない。
-共通 JSONL ファイルは作らず、adapter の既存記録へ接続する。
+ホストの `~/.cache/develop-tools/heavy-check/wait.jsonl` には、従来の `acquired` と
+検査終了時の `completed` を追記する。集計では `event` で抽出し、両行は `runId` で照合できる。
+旧版の取得行には `runId` がない。入口は Git リポジトリ名（不明なら `null`）と固定のコマンド分類。
+引数・環境値・URL は記録しない。完了には `context`、`checkMs`、`result`、`isolated`、`reused` が入る。
+ホストの枠の占有を数えるときは `reused: true` を除く。隔離実行のログは隔離 HOME の中に置く。
+現行ファイルは 4 MiB を目安に `wait.jsonl.1` へ回し、直前の世代まで残す。
 
 standalone は専用 group を監督し、helper が slot FD を閉じても監督側が子孫終了まで slot を保持する。
 有効な継承 slot では再入ticketを作らず、正規の外側 supervisor の control handshake でも起動できる。
@@ -308,7 +315,9 @@ Mac の端末・peer PID 契約は platform gate に残る。未接続の入口�
 
 ## File naming checks
 
-Run `develop-tools file-name check --staged` in pre-commit and `develop-tools file-name check --tracked` in an existing CI job. Add `--report --json` during migration to obtain a count and repository-relative paths without failing on naming violations. The JSON also reports the number of examined paths excluded by each declared directory, including zero. Nested declarations each count all their descendants. Git and configuration errors still exit with status 2. Both modes read names and configuration from the same Git index. After editing `fileNames`, stage `.config/develop-tools.json` before running the check, even with `--tracked`. A pre-commit hook invoked by `git commit --only` uses the temporary index that Git passes in `GIT_INDEX_FILE`. The CLI accepts that index only when it resolves to a regular file under the current worktree’s Git directory.
+Run `develop-tools file-name check --staged` in pre-commit and `develop-tools file-name check --tracked` in an existing CI job. Add `--report --json` during migration to obtain a count and repository-relative paths without failing on naming violations. The JSON also reports the number of examined paths excluded by each declared directory, including zero. Nested declarations each count all their descendants. Git and configuration errors still exit with status 2. The staged and tracked modes read names and configuration from the same Git index. After editing `fileNames`, stage `.config/develop-tools.json` before running the check, even with `--tracked`. A pre-commit hook invoked by `git commit --only` uses the temporary index that Git passes in `GIT_INDEX_FILE`. The CLI accepts that index only when it resolves to a regular file under the current worktree’s Git directory.
+
+Use `develop-tools file-name check --range BASE HEAD` to check paths added, modified, or renamed between two Git trees. It reads configuration from HEAD and excludes deleted paths and submodules. An all-zero BASE of the Git object ID length compares HEAD with an empty tree. Other unresolved revisions fail with exit code 2. The `--report` and `--json` options also work in range mode. Add `--new-names-only` to either `--staged` or `--range` to check newly added paths, including rename and copy destinations. This option ignores content and file-type changes at an existing path. The managed `ci.fileNameCheck: "changed"` hook and CI step both use it.
 
 A repository may set `fileNames.enabledRules` to the rule IDs it has adopted and `fileNames.excludedDirectories` to repository-relative directories containing generated or externally imported files. Directory exclusions apply to every checked extension. The common rules are bundled from the public CLI workspace’s `config/file-name-rules.json`. In the repository that publishes the naming rules document, `develop-tools file-name docs --render` prints the generated rules block, and `develop-tools file-name docs --check` detects edits to it.
 

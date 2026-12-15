@@ -245,9 +245,10 @@ download() {
   asset_id=$(jq -er --arg name "$name" \
     '.assets | select(type == "array") | map(select(.name == $name)) | select(length == 1) | .[0].id | select(type == "number" and . > 0 and floor == .)' \
     "$tmp/release.json" 2>/dev/null) || fail "Release asset が一意でありません: $name"
-  status=$(curl --fail --silent --show-error --location --retry "$RETRY_COUNT" --retry-all-errors \
+  status=$(printf 'Authorization: Bearer %s\n' "$token" |
+    curl --fail --silent --show-error --location --retry "$RETRY_COUNT" --retry-all-errors \
     --connect-timeout "$CONNECT_TIMEOUT" --max-time "$MAX_TIME" \
-    --proto '=https' --proto-redir '=https' --header "Authorization: Bearer $token" \
+    --proto '=https' --proto-redir '=https' --header @- \
     --header 'Accept: application/octet-stream' --write-out '%{http_code}' \
     -o "$output" "https://api.github.com/repos/fujimogn/develop-tools/releases/assets/$asset_id") || {
       case "$status" in 401|403) fail "Release API の認証が拒否されました: $name" ;; esac
@@ -256,9 +257,14 @@ download() {
 }
 token=${GITHUB_TOKEN:-${GH_TOKEN:-}}
 if [ -n "$token" ]; then
-  status=$(curl --fail --silent --show-error --location --retry "$RETRY_COUNT" --retry-all-errors \
+  case "$token" in
+    *'
+'*|*"$(printf '\r')"*) fail '認証 token に改行を含めることはできません' ;;
+  esac
+  status=$(printf 'Authorization: Bearer %s\n' "$token" |
+    curl --fail --silent --show-error --location --retry "$RETRY_COUNT" --retry-all-errors \
     --connect-timeout "$CONNECT_TIMEOUT" --max-time "$MAX_TIME" \
-    --proto '=https' --proto-redir '=https' --header "Authorization: Bearer $token" \
+    --proto '=https' --proto-redir '=https' --header @- \
     --header 'Accept: application/vnd.github+json' --write-out '%{http_code}' \
     -o "$tmp/release.json" "https://api.github.com/repos/fujimogn/develop-tools/releases/tags/v$version") || {
       case "$status" in 401|403) fail 'Release API の認証が拒否されました' ;; esac

@@ -27,6 +27,205 @@ fn cli(root: &Path, args: &[&str]) -> Output {
         .unwrap()
 }
 
+fn commit_fixture(root: &Path) {
+    git(
+        root,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.test",
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "commit",
+            "-qm",
+            "fixture",
+        ],
+    );
+}
+
+#[test]
+fn range_checks_only_changed_names_with_configuration_from_head() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    git(root, &["init", "-q"]);
+    write(root, "Old_Name.md", "unchanged legacy name");
+    write(root, "Deleted_Name.md", "deleted legacy name");
+    write(root, "good-name.md", "rename me");
+    git(root, &["add", "."]);
+    commit_fixture(root);
+
+    git(root, &["rm", "Deleted_Name.md"]);
+    git(root, &["mv", "good-name.md", "New_Name.md"]);
+    let manifest = ".config/develop-tools.json";
+    write(
+        root,
+        manifest,
+        r#"{"fileNames":{"versionedMarkdownDirectories":["docs/releases"]}}"#,
+    );
+    write(root, "docs/releases/1.2.3.md", "approved versioned name");
+    git(root, &["add", "."]);
+    commit_fixture(root);
+
+    write(root, manifest, r#"{"fileNames":{"enabledRules":[]}}"#);
+    git(root, &["add", manifest]);
+    let output = cli(root, &["check", "--range", "HEAD^", "HEAD", "--json"]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        result["violations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["path"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["New_Name.md"]
+    );
+}
+
+#[test]
+fn new_names_only_checks_additions_rename_and_copy_destinations_in_both_modes() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    git(root, &["init", "-q"]);
+    write(root, "Frozen_Name.md", "old content");
+    write(root, "rename-source.md", "unique source");
+    write(root, "copy-source.md", "unique copy");
+    git(root, &["add", "."]);
+    commit_fixture(root);
+
+    let findings = |mode: &[&str], new_names_only| {
+        let mut args = vec!["check"];
+        args.extend_from_slice(mode);
+        if new_names_only {
+            args.push("--new-names-only");
+        }
+        args.push("--json");
+        let output = cli(root, &args);
+        let result: serde_json::Value = serde_json::from_slice(&output.stdout)
+            .unwrap_or_else(|_| panic!("{args:?}: {output:?}"));
+        let paths: Vec<_> = result["violations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["path"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(output.status.code(), Some(i32::from(!paths.is_empty())));
+        paths
+    };
+    write(root, "Frozen_Name.md", "updated content");
+    git(root, &["add", "Frozen_Name.md"]);
+    assert_eq!(findings(&["--staged"], false), ["Frozen_Name.md"]);
+    assert!(findings(&["--staged"], true).is_empty());
+    commit_fixture(root);
+    assert_eq!(
+        findings(&["--range", "HEAD^", "HEAD"], false),
+        ["Frozen_Name.md"]
+    );
+    assert!(findings(&["--range", "HEAD^", "HEAD"], true).is_empty());
+
+    write(root, "Frozen_Name.md", "second update");
+    write(root, "Added_Name.md", "new content");
+    write(root, "Copied_Name.md", "unique copy");
+    git(root, &["mv", "rename-source.md", "Renamed_Name.md"]);
+    git(root, &["add", "."]);
+    let expected = ["Added_Name.md", "Copied_Name.md", "Renamed_Name.md"];
+    assert_eq!(findings(&["--staged"], true), expected);
+    commit_fixture(root);
+    assert_eq!(findings(&["--range", "HEAD^", "HEAD"], true), expected);
+}
+
+#[test]
+fn new_names_only_checks_parents_created_or_renamed_since_the_base() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    git(root, &["init", "-q"]);
+    write(root, "crate/Cargo.toml", "[package]\nname = \"crate\"\n");
+    write(root, "crate/src/train-job/existing.rs", "// legacy module");
+    write(root, "crate/src/old_module/service.rs", "// rename source");
+    git(root, &["add", "."]);
+    commit_fixture(root);
+
+    let check = |mode: &[&str], expected: &[&str]| {
+        let mut args = vec!["check"];
+        args.extend_from_slice(mode);
+        args.extend(["--new-names-only", "--json"]);
+        let output = cli(root, &args);
+        assert_eq!(
+            output.status.code(),
+            Some(i32::from(!expected.is_empty())),
+            "{args:?}: {output:?}"
+        );
+        let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let paths = result["violations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["path"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(paths, expected, "{args:?}");
+    };
+
+    write(root, "crate/src/train-job/new_file.rs", "// valid name");
+    git(root, &["add", "."]);
+    check(&["--staged"], &[]);
+    commit_fixture(root);
+    check(&["--range", "HEAD^", "HEAD"], &[]);
+
+    write(
+        root,
+        "crate/src/train-job/new-child/service.rs",
+        "// new module",
+    );
+    git(
+        root,
+        &["mv", "crate/src/old_module", "crate/src/renamed-module"],
+    );
+    git(root, &["add", "."]);
+    let expected = ["crate/src/renamed-module", "crate/src/train-job/new-child"];
+    check(&["--staged"], &expected);
+    commit_fixture(root);
+    check(&["--range", "HEAD^", "HEAD"], &expected);
+    check(
+        &[
+            "--range",
+            "0000000000000000000000000000000000000000",
+            "HEAD",
+        ],
+        &[
+            "crate/src/renamed-module",
+            "crate/src/train-job",
+            "crate/src/train-job/new-child",
+        ],
+    );
+}
+
+#[test]
+fn range_fails_for_an_unavailable_base_and_supports_a_new_ref() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    git(root, &["init", "-q"]);
+    write(root, "Old_Name.md", "fixture");
+    git(root, &["add", "."]);
+    commit_fixture(root);
+    let missing = cli(root, &["check", "--range", "no-such-ref", "HEAD"]);
+    assert_eq!(missing.status.code(), Some(2), "{missing:?}");
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("no-such-ref"));
+    let initial = cli(
+        root,
+        &[
+            "check",
+            "--range",
+            "0000000000000000000000000000000000000000",
+            "HEAD",
+        ],
+    );
+    assert_eq!(initial.status.code(), Some(1), "{initial:?}");
+    assert!(String::from_utf8_lossy(&initial.stdout).contains("Old_Name.md"));
+}
+
 #[test]
 fn check_help_explains_when_file_names_configuration_takes_effect() {
     let dir = tempfile::tempdir().unwrap();

@@ -54,6 +54,7 @@ pub mod supervisor;
 pub mod inherited;
 
 pub mod terminal;
+mod wait_log;
 
 pub mod events;
 
@@ -89,7 +90,7 @@ pub fn run(
                 "run-heavy-check [--executor-context=headless-sandbox] [--] <command...>",
                 "Run one heavy-check family with account-wide FIFO admission.",
                 "host slots from ~/.config/develop-tools/heavy-check-slot.json (OS account home); one slot if missing or unreadable; load is recorded only; warn and run without a slot when safe state cannot be prepared for a new check; GITHUB_ACTIONS=true runs directly",
-                "account cache tickets and locks, plus wait time and one-minute load in ~/.cache/develop-tools/heavy-check/wait.jsonl; diagnostics on stderr only",
+                "account cache tickets and locks, plus entry, wait time, one-minute load, and completion in ~/.cache/develop-tools/heavy-check/wait.jsonl; diagnostics on stderr only",
             )
             .exit("payload code (local 75 maps to 1); signal 128+signal; unavailable 75")
             .render()
@@ -230,9 +231,11 @@ pub fn run(
             let check_ms =
                 monotonic_ms().saturating_sub(start["acquiredMs"].as_u64().unwrap_or(0) as u128);
             eprintln!("completed after {}s; exit={code}", check_ms / 1000);
-            events.emit(json!({"event":"completed", "lockWaitMs":start["lockWaitMs"], "checkMs":check_ms,
+            let event = json!({"event":"completed", "lockWaitMs":start["lockWaitMs"], "checkMs":check_ms,
                 "rawExit":raw["rawExit"], "rawSignal":raw["rawSignal"].as_i64().or_else(|| (values.len() < 2 && code >= 128).then_some((code-128) as i64)),
-                "result":code, "executed":true, "isolated":start["isolated"], "context":start["context"]}));
+                "result":code, "executed":true, "isolated":start["isolated"], "context":start["context"]});
+            wait_log::completed(source, hooks, &start["entry"], &event, false);
+            events.emit(event);
         } else {
             unavailable(
                 &events,
@@ -315,19 +318,22 @@ fn verified_reentry(
         // cannot prepare a safe state either.
         return Ok(None);
     };
-    let context = match state.scope() {
-        Scope::Host => "host",
-        Scope::HeadlessSandbox => "headless-sandbox",
-        Scope::Isolated { .. } => "write-denial-fallback",
-    };
+    let context = state.scope().context();
     let admission = if context == "host" {
-        Admission::load(source).map_err(rejected_inheritance)?
+        Admission::path(source)
+            .and_then(|path| Admission::load(&path, false))
+            .map_err(rejected_inheritance)?
     } else {
         Admission::default()
     };
     state
         .configure_slots(admission.slots, hooks)
         .map_err(rejected_inheritance)?;
+    if context == "host" {
+        state
+            .discover_retired_slots(hooks)
+            .map_err(rejected_inheritance)?;
+    }
     let slot = InheritedSlot::from_environment(&state).map_err(|error| match error {
         state::StateError::Io { error, .. } => rejected_inheritance(error),
         error => rejected_inheritance(error),
@@ -393,6 +399,11 @@ fn worker(
             }
         }
     };
+    let entry = if state.is_some() || reused {
+        wait_log::entry(args)
+    } else {
+        Value::Null
+    };
     if let Some(mut state) = state {
         // A state that became usable after the supervisor checked it still
         // must not enqueue a caller that requested inherited admission.
@@ -406,10 +417,14 @@ fn worker(
             isolated = true;
             context = "write-denial-fallback";
         }
-        if !isolated {
-            admission = Admission::load(source)
+        let policy = if isolated {
+            None
+        } else {
+            let path = Admission::path(source)?;
+            admission = Admission::load(&path, false)
                 .inspect_err(|error| eprintln!("heavy-check policy: {error}"))?;
-        }
+            Some(path)
+        };
         state
             .configure_slots(admission.slots, hooks)
             .map_err(io::Error::other)?;
@@ -418,8 +433,27 @@ fn worker(
             eprintln!("queued ticket={}", ticket.number());
             events.emit(json!({"event":"queued", "ticket":ticket.number(), "executed":false, "isolated":isolated, "context":context, "lockWaitMs":0, "checkMs":0}));
             let mut heartbeat = clock.now() + HEARTBEAT;
+            let mut warned_about_policy = false;
             loop {
-                if let Some(acquired) = ticket.try_acquire().map_err(io::Error::other)? {
+                let acquired = ticket.try_acquire_with(|state| {
+                    if let Some(path) = &policy {
+                        match Admission::load(path, true) {
+                            Ok(current) => {
+                                state.configure_slots(current.slots, hooks)?;
+                                admission = current;
+                                warned_about_policy = false;
+                            }
+                            Err(error) if !warned_about_policy => {
+                                eprintln!("heavy-check policy: {error}; keeping the last valid settings");
+                                warned_about_policy = true;
+                            }
+                            Err(_) => {}
+                        }
+                        state.discover_retired_slots(hooks)?;
+                    }
+                    Ok(())
+                }).map_err(io::Error::other)?;
+                if let Some(acquired) = acquired {
                     let wait = clock.now().saturating_sub(start);
                     inherited = Some(
                         InheritedSlot::validate(ticket.state(), acquired.file().as_raw_fd())
@@ -427,7 +461,7 @@ fn worker(
                     );
                     if !isolated {
                         let load1 = hooks.load1().ok();
-                        events::record_wait(ticket.state(), wait, load1);
+                        wait_log::acquired(ticket.state(), &entry, wait, load1);
                     }
                     break acquired;
                 }
@@ -477,8 +511,7 @@ fn worker(
         inherited.configure_payload(&mut command);
     }
     let child = supervisor::spawn(&mut command)?;
-    let start_report =
-        json!({"lockWaitMs":wait,"acquiredMs":acquired_tick,"isolated":isolated,"context":context});
+    let start_report = json!({"lockWaitMs":wait,"acquiredMs":acquired_tick,"isolated":isolated,"context":context,"entry":entry});
     if let Some(report) = report.as_mut() {
         writeln!(report, "{start_report}")?;
     }
@@ -495,8 +528,10 @@ fn worker(
             "completed after {}s; exit={result}",
             clock.now().saturating_sub(acquired).as_secs()
         );
-        events.emit(json!({"event":"completed", "lockWaitMs":wait,"checkMs":clock.now().saturating_sub(acquired).as_millis(),
-            "rawExit":raw,"rawSignal":signal,"result":result,"executed":true,"isolated":isolated,"context":context}));
+        let event = json!({"event":"completed", "lockWaitMs":wait,"checkMs":clock.now().saturating_sub(acquired).as_millis(),
+            "rawExit":raw,"rawSignal":signal,"result":result,"executed":true,"isolated":isolated,"context":context});
+        wait_log::completed(source, hooks, &entry, &event, reused);
+        events.emit(event);
     }
     Ok(result)
 }

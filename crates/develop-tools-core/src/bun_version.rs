@@ -8,53 +8,14 @@ pub const SETUP_ACTION: &str = "oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c
 pub const SETUP_VERSION_INPUT: &str = "${{ steps.develop-bun-version.outputs.version }}";
 type Diagnostic = (&'static str, String);
 
-const LEGACY_BODY: &str = r##"import os, re, sys, tomllib
-FIXED = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
-def fail(message):
-    sys.exit("develop-bun-version: " + message)
-declared = {}
-try:
-    with open(".config/mise.toml", "rb") as handle:
-        tools = tomllib.load(handle).get("tools")
-except FileNotFoundError:
-    pass
-except (OSError, tomllib.TOMLDecodeError) as error:
-    fail(".config/mise.toml を読めない: %s" % error)
-else:
-    value = tools.get("bun") if isinstance(tools, dict) else None
-    if not isinstance(value, str) or not FIXED.fullmatch(value):
-        fail(".config/mise.toml の [tools].bun は固定した x.y.z の文字列にする")
-    declared[".config/mise.toml"] = value
-try:
-    with open(".tool-versions", encoding="utf-8") as handle:
-        lines = handle.read().splitlines()
-except FileNotFoundError:
-    lines = []
-except (OSError, UnicodeDecodeError) as error:
-    fail(".tool-versions を読めない: %s" % error)
-for line in lines:
-    fields = line.split("#", 1)[0].split()
-    if fields[:1] == ["bun"]:
-        if len(fields) != 2 or not FIXED.fullmatch(fields[1]):
-            fail(".tool-versions の bun は固定した x.y.z を 1 つだけ書く")
-        if ".tool-versions" in declared:
-            fail(".tool-versions に bun が複数ある")
-        declared[".tool-versions"] = fields[1]
-if not declared:
-    fail("bun の版が .config/mise.toml にも .tool-versions にも無い")
-if len(set(declared.values())) != 1:
-    fail("bun の版が食い違う: %r" % declared)
-"##;
 pub const BUN_VERSION_OUTPUT_LINE: &str = r#"open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8").write("version=%s\n" % next(iter(declared.values())))"#;
 
-/// The legacy generator still ships this command until the Rust resolver pin is required.
-pub fn legacy_command(isolated: bool) -> String {
-    let interpreter = if isolated {
-        "python3 -I -"
-    } else {
-        "python3 -"
-    };
-    format!("{interpreter} <<'PY'\n{LEGACY_BODY}{BUN_VERSION_OUTPUT_LINE}\nPY\n")
+pub(crate) const FIXED_TOML_VERSION: &str = include_str!("fixed-toml-version.sh");
+pub fn fallback_command() -> String {
+    format!(
+        "set -eu\n{FIXED_TOML_VERSION}{}",
+        include_str!("resolve-bun-version.sh")
+    )
 }
 
 fn fixed(version: &str) -> bool {

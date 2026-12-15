@@ -4,6 +4,7 @@ use serde_json::Value;
 use std::fs::OpenOptions;
 use std::io::{self, Read};
 use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
 
 const CONFIG: &str = ".config/develop-tools/heavy-check-slot.json";
 
@@ -30,28 +31,36 @@ impl Default for Admission {
 }
 
 impl Admission {
-    pub fn load(source: &impl AccountSource) -> io::Result<Self> {
-        let path = source
+    pub fn path(source: &impl AccountSource) -> io::Result<PathBuf> {
+        Ok(source
             .account()
             .map_err(io::Error::other)?
             .home
-            .join(CONFIG);
+            .join(CONFIG))
+    }
+
+    pub fn load(path: &Path, waiting: bool) -> io::Result<Self> {
         let contextual_error =
             |error: io::Error| io::Error::other(format!("{}: {error}", path.display()));
         let mut file = match OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(&path)
+            .open(path)
         {
             Ok(file) => file,
             // A rejected symlink is an invalid config entry, just like a non-regular file.
             Err(error) if error.raw_os_error() == Some(libc::ELOOP) => {
                 return Err(contextual_error(error));
             }
+            Err(error) if waiting && error.kind() != io::ErrorKind::NotFound => {
+                return Err(contextual_error(error));
+            }
             Err(_) => return Ok(Self::default()),
         };
-        let Ok(metadata) = file.metadata() else {
-            return Ok(Self::default());
+        let metadata = match file.metadata() {
+            Ok(metadata) => metadata,
+            Err(error) if waiting => return Err(contextual_error(error)),
+            Err(_) => return Ok(Self::default()),
         };
         if !metadata.is_file() {
             return Err(contextual_error(io::Error::other(
@@ -59,8 +68,12 @@ impl Admission {
             )));
         }
         let mut bytes = Vec::new();
-        if file.read_to_end(&mut bytes).is_err() {
-            return Ok(Self::default());
+        if let Err(error) = file.read_to_end(&mut bytes) {
+            return if waiting {
+                Err(contextual_error(error))
+            } else {
+                Ok(Self::default())
+            };
         }
         let config: Value = serde_json::from_slice(&bytes)
             .map_err(|error| io::Error::other(format!("{}: {error}", path.display())))?;

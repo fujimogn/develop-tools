@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.35] - 2026-12-15
+
+### Added
+
+- Pin CLI v0.6.35, set `ci.fileNameCheck: "changed"`, and regenerate the managed CI and pre-commit hook to check added names and rename or copy destinations. To run the same check directly, pass `--new-names-only` with `file-name check --staged` or `file-name check --range BASE HEAD`. The range check reads its configuration from HEAD.
+- Record the repository, command category, and completion in the local `run-heavy-check` wait log. Keep the existing acquisition fields and rotate the log at 4 MiB.
+
+### Changed
+
+- Update the nextest installer pin recognized in generated Rust CI by `ci-change-scope` to `taiki-e/install-action` v2.91.1. Regenerate the managed workflow to match this pin.
+- Use Bash and awk for the Bun fallback and pinned Rust toolchain check in generated CI, and for Bun version resolution in the shared platform-check Action. To remove the Python requirement, pin CLI v0.6.35, regenerate managed CI, and update the reusable Action reference to a release with the new Bun check. `ci-change-scope` recognizes both the old and new Bun setup steps during migration.
+
+### Fixed
+
+- With `run-heavy-check` v0.6.35, changes to the host account's `~/.config/develop-tools/heavy-check-slot.json` apply to queued checks in ticket order. A reduction waits for running checks to finish until usage drops below the new limit. Child processes receive the Cargo and nextest settings in effect when they acquire a slot.
+- Allow new files under existing directories with legacy names when using `--new-names-only`. New or renamed directories must pass naming checks. For a new Git ref with an all-zero BASE, the range check still checks the entire HEAD tree.
+- Pass GitHub authorization headers to curl through standard input so tokens stay out of command-line arguments.
+
+### Notes
+
+- `run-heavy-check` reads `slots`, `cargoBuildJobs` and `nextestTestThreads` from the host account's `~/.config/develop-tools/heavy-check-slot.json`. Each host can set its own values there.
+
 ## [0.6.34] - 2026-12-12
 
 ### Added

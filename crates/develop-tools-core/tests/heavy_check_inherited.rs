@@ -226,6 +226,11 @@ fn valid_inherited_slot_does_not_enqueue() {
         .expect("reentry did not emit an acquired event");
     assert_eq!(acquired["reused"], true);
     assert!(home.join("payload").exists());
+    let log = fs::read_to_string(home.join(state::STATE_RELATIVE).join("wait.jsonl")).unwrap();
+    let completed: serde_json::Value = serde_json::from_str(&log).unwrap();
+    assert_eq!(completed["event"], "completed");
+    assert_eq!(completed["reused"], true);
+    assert_eq!(completed["result"], 0);
 }
 
 fn wait_for_ticket(sequence: &Path, before: &[u8]) {

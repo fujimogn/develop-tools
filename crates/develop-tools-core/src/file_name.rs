@@ -20,10 +20,12 @@ const DISTRIBUTION_LEDGER: &str = ".claude/sync-targets.json";
 const DOCUMENT: &str = "docs/agents/develop-common-rules.md";
 const BEGIN: &str = "<!-- BEGIN file-name-rules -->";
 const END: &str = "<!-- END file-name-rules -->";
-const USAGE: &str = "Usage: develop-tools file-name check (--staged|--tracked) [--report] [--json]
+const USAGE: &str = "Usage: develop-tools file-name check (--staged|--tracked|--range BASE HEAD) [--new-names-only] [--report] [--json]
        develop-tools file-name docs (--render | --check [path])
 Default: 現在の Git checkout を検査。docs --check の既定は docs/agents/develop-common-rules.md。
-check は両モードとも Git index から設定を読みます。fileNames を変えたら、.config/develop-tools.json を stage してから実行してください。
+--staged と --tracked は Git index から設定を読みます。fileNames を変えたら、.config/develop-tools.json を stage してから実行してください。
+--range は BASE と HEAD の差分を HEAD の設定で検査します。新規 ref の全桁ゼロの BASE は空の tree です。
+--new-names-only は --staged または --range に追加でき、追加・改名先・複写先だけを検査します。親ディレクトリは比較元の木に存在しない名前が対象です。
 Writes: なし。
 Exit: 0 成功、1 違反または表のずれ、2 引数・設定・Git の異常。--report は命名違反で停止しません。";
 
@@ -235,16 +237,57 @@ impl Rule<'_> {
 struct Repository {
     root: PathBuf,
     index_file: Option<PathBuf>,
+    tree: Option<String>,
 }
 
 impl Repository {
-    fn discover(cwd: &Path) -> Result<Self, String> {
-        let index_file = env::var_os("GIT_INDEX_FILE");
+    fn discover(cwd: &Path, mode: CheckMode) -> Result<Self, String> {
+        let index_file = match mode {
+            CheckMode::Staged | CheckMode::Tracked => env::var_os("GIT_INDEX_FILE"),
+            CheckMode::Range { .. } => None,
+        };
         let root = git_path(cwd, "--show-toplevel")?;
         let index_file = index_file
             .map(|index| validate_index_file(cwd, &root, Path::new(&index)))
             .transpose()?;
-        Ok(Self { root, index_file })
+        let mut repo = Self {
+            root,
+            index_file,
+            tree: None,
+        };
+        if let CheckMode::Range { head, .. } = mode {
+            repo.tree = Some(repo.resolve_tree(head)?);
+        }
+        Ok(repo)
+    }
+
+    fn resolve_tree(&self, revision: &str) -> Result<String, String> {
+        let revision = format!("{revision}^{{tree}}");
+        let tree = self
+            .git(&["rev-parse", "--verify", "--end-of-options", &revision])
+            .map_err(|error| format!("{revision}: {error}"))?;
+        String::from_utf8(tree)
+            .map(|tree| tree.trim_end().to_owned())
+            .map_err(|error| error.to_string())
+    }
+
+    fn staged_base(&self) -> Result<Option<String>, String> {
+        let output = crate::git(&self.root)
+            .args(["rev-parse", "--verify", "--quiet", "HEAD^{tree}"])
+            .output()
+            .map_err(|error| format!("git rev-parse HEAD: {error}"))?;
+        match output.status.code() {
+            Some(0) => String::from_utf8(output.stdout)
+                .map(|tree| Some(tree.trim_end().to_owned()))
+                .map_err(|error| error.to_string()),
+            // An unborn HEAD has no comparison tree. The cached diff handles that case.
+            Some(1) => Ok(None),
+            _ => Err(format!(
+                "git rev-parse HEAD: {}: {}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr).trim()
+            )),
+        }
     }
 
     fn git(&self, args: &[impl AsRef<OsStr>]) -> Result<Vec<u8>, String> {
@@ -310,15 +353,19 @@ fn nul_paths(bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
         .filter(|path| !path.is_empty())
 }
 
-fn index_paths(bytes: &[u8], regular_only: bool) -> Result<BTreeSet<&Path>, String> {
+fn inventory_paths(
+    bytes: &[u8],
+    regular_only: bool,
+    from_tree: bool,
+) -> Result<BTreeSet<&Path>, String> {
     nul_paths(bytes).try_fold(BTreeSet::new(), |mut paths, item| {
         let tab = item
             .iter()
             .position(|byte| *byte == b'\t')
-            .ok_or("Git index の行を読めません")?;
+            .ok_or("Git の追跡パスを読めません")?;
         let metadata = &item[..tab];
         let regular = metadata.starts_with(b"100644 ") || metadata.starts_with(b"100755 ");
-        if metadata.ends_with(b" 0")
+        if (from_tree || metadata.ends_with(b" 0"))
             && if regular_only {
                 regular
             } else {
@@ -331,8 +378,9 @@ fn index_paths(bytes: &[u8], regular_only: bool) -> Result<BTreeSet<&Path>, Stri
     })
 }
 
-fn index_blob(repo: &Repository, path: &Path) -> Result<Vec<u8>, String> {
-    let mut name = OsString::from(":");
+fn snapshot_blob(repo: &Repository, path: &Path) -> Result<Vec<u8>, String> {
+    let mut name = OsString::from(repo.tree.as_deref().unwrap_or_default());
+    name.push(":");
     name.push(path);
     repo.git(&[OsStr::new("show"), name.as_os_str()])
 }
@@ -357,7 +405,7 @@ fn settings(
     staged: bool,
 ) -> Result<Settings, String> {
     let document = if index.contains(Path::new(MANIFEST)) {
-        let bytes = index_blob(repo, Path::new(MANIFEST))?;
+        let bytes = snapshot_blob(repo, Path::new(MANIFEST))?;
         serde_json::from_slice::<Value>(&bytes).map_err(|error| format!("{MANIFEST}: {error}"))?
     } else {
         Value::Null
@@ -471,7 +519,7 @@ fn vendored_skill_directories(
     regular_index: &BTreeSet<&Path>,
 ) -> Result<Vec<PathBuf>, String> {
     let distributed = if regular_index.contains(Path::new(DISTRIBUTED_SKILLS)) {
-        let bytes = index_blob(repo, Path::new(DISTRIBUTED_SKILLS))?;
+        let bytes = snapshot_blob(repo, Path::new(DISTRIBUTED_SKILLS))?;
         let Ok(manifest) = String::from_utf8(bytes) else {
             return Ok(Vec::new());
         };
@@ -480,7 +528,7 @@ fn vendored_skill_directories(
         if !regular_index.contains(Path::new(DISTRIBUTION_LEDGER)) {
             return Ok(Vec::new());
         }
-        let ledger = index_blob(repo, Path::new(DISTRIBUTION_LEDGER))?;
+        let ledger = snapshot_blob(repo, Path::new(DISTRIBUTION_LEDGER))?;
         // 配布元の台帳は、自分自身（metaRoot）を正本の置き場として宣言している。
         let is_source = serde_json::from_slice::<Value>(&ledger).is_ok_and(|ledger| {
             ledger["metaRoot"].as_str().is_some_and(|meta| {
@@ -515,7 +563,7 @@ fn vendored_skill_directories(
         }
         let directory = Path::new(SKILLS_DIRECTORY).join(name);
         if regular_index.contains(directory.join("SKILL.md").as_path())
-            && is_upstream_provenance(&index_blob(repo, provenance)?, name)
+            && is_upstream_provenance(&snapshot_blob(repo, provenance)?, name)
         {
             directories.push(directory);
         }
@@ -571,8 +619,23 @@ struct CheckResult {
     excluded_directories: BTreeMap<PathBuf, usize>,
 }
 
-fn check(repo: &Repository, rules: &[Rule<'_>], staged: bool) -> Result<CheckResult, String> {
-    let index_bytes = if staged {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CheckMode<'a> {
+    Staged,
+    Tracked,
+    Range { base: &'a str, head: &'a str },
+}
+
+fn check(
+    repo: &Repository,
+    rules: &[Rule<'_>],
+    mode: CheckMode,
+    new_names_only: bool,
+) -> Result<CheckResult, String> {
+    let staged = mode == CheckMode::Staged;
+    let inventory = if let Some(tree) = &repo.tree {
+        repo.git(&["ls-tree", "-r", "-z", "--full-tree", tree])?
+    } else if staged {
         repo.git(&[
             "ls-files",
             "--cached",
@@ -590,22 +653,58 @@ fn check(repo: &Repository, rules: &[Rule<'_>], staged: bool) -> Result<CheckRes
     } else {
         repo.git(&["ls-files", "--cached", "--stage", "-z"])?
     };
-    let index = index_paths(&index_bytes, false)?;
-    let staged_bytes;
-    let candidates = if staged {
-        staged_bytes = repo.git(&[
-            "diff",
-            "--cached",
-            "--ignore-submodules=all",
-            "--name-only",
-            "-z",
-            "--diff-filter=ACMRT",
-        ])?;
-        nul_paths(&staged_bytes)
+    let from_tree = repo.tree.is_some();
+    let index = inventory_paths(&inventory, false, from_tree)?;
+    // With similarity detection off, adds include rename and copy destinations.
+    // Existing names stay M or T regardless of repository diff settings.
+    let new_names_filter = new_names_only.then_some("--diff-filter=A");
+    let (changes, base_tree) = match mode {
+        CheckMode::Staged => {
+            let mut args = vec![
+                "diff",
+                "--cached",
+                "--ignore-submodules=all",
+                "--name-only",
+                "-z",
+                new_names_filter.unwrap_or("--diff-filter=ACMRT"),
+            ];
+            let base_tree = if new_names_only {
+                args.push("--no-renames");
+                repo.staged_base()?
+            } else {
+                None
+            };
+            if let Some(tree) = &base_tree {
+                args.extend([tree.as_str(), "--"]);
+            }
+            (Some(repo.git(&args)?), base_tree)
+        }
+        CheckMode::Range { base, .. }
+            if !matches!(base.len(), 40 | 64) || !base.bytes().all(|byte| byte == b'0') =>
+        {
+            let base = repo.resolve_tree(base)?;
+            let head = repo.tree.as_deref().expect("range mode resolves HEAD");
+            let changes = repo.git(&[
+                "diff",
+                "--no-ext-diff",
+                "--no-renames",
+                "--name-only",
+                "-z",
+                new_names_filter.unwrap_or("--diff-filter=ACMT"),
+                &base,
+                head,
+                "--",
+            ])?;
+            (Some(changes), new_names_only.then_some(base))
+        }
+        CheckMode::Range { .. } | CheckMode::Tracked => (None, None),
+    };
+    let candidates = match &changes {
+        Some(bytes) => nul_paths(bytes)
             .map(|path| Path::new(OsStr::from_bytes(path)))
-            .collect()
-    } else {
-        index.clone()
+            .filter(|path| !from_tree || index.contains(path))
+            .collect(),
+        None => index.clone(),
     };
     let Settings {
         enabled,
@@ -616,7 +715,7 @@ fn check(repo: &Repository, rules: &[Rule<'_>], staged: bool) -> Result<CheckRes
         .iter()
         .any(|path| path.starts_with(SKILLS_DIRECTORY))
     {
-        let regular_index = index_paths(&index_bytes, true)?;
+        let regular_index = inventory_paths(&inventory, true, from_tree)?;
         excluded_directories.extend(vendored_skill_directories(repo, &regular_index)?);
     }
     let rule = |id| {
@@ -634,6 +733,7 @@ fn check(repo: &Repository, rules: &[Rule<'_>], staged: bool) -> Result<CheckRes
         .collect();
     let mut packages = BTreeSet::new();
     let mut findings = BTreeMap::new();
+    let mut directory_findings = BTreeMap::new();
     let mut excluded_counts: BTreeMap<_, usize> = excluded_directories
         .iter()
         .map(|directory| (directory.as_path(), 0))
@@ -694,7 +794,7 @@ fn check(repo: &Repository, rules: &[Rule<'_>], staged: bool) -> Result<CheckRes
                 relative.push(component);
                 let part = component.to_str();
                 if found_root && part.is_none_or(|part| !rule.case.accepts(part, false)) {
-                    findings.insert(relative.clone(), rule.id.to_owned());
+                    directory_findings.insert(relative.clone(), rule.id.to_owned());
                 }
                 found_root |= part.is_some_and(|part| rule.roots.contains(&part));
             }
@@ -713,16 +813,22 @@ fn check(repo: &Repository, rules: &[Rule<'_>], staged: bool) -> Result<CheckRes
                 continue;
             }
             let manifest = dir.join("Cargo.toml");
-            let blob = index_blob(repo, &manifest)?;
+            let blob = snapshot_blob(repo, &manifest)?;
             let manifest: toml::Table = str::from_utf8(&blob)
                 .map_err(|error| error.to_string())?
                 .parse()
                 .map_err(|error| format!("{}: {error}", manifest.display()))?;
             if manifest.get("package").is_some_and(toml::Value::is_table) {
-                findings.insert(dir.to_owned(), rule.id.to_owned());
+                directory_findings.insert(dir.to_owned(), rule.id.to_owned());
             }
         }
     }
+    if let Some(base_tree) = base_tree.filter(|_| !directory_findings.is_empty()) {
+        let inventory = repo.git(&["ls-tree", "-r", "-d", "-z", "--full-tree", &base_tree])?;
+        let existing_directories = inventory_paths(&inventory, false, true)?;
+        directory_findings.retain(|path, _| !existing_directories.contains(path.as_path()));
+    }
+    findings.extend(directory_findings);
     Ok(CheckResult {
         findings,
         excluded_directories: excluded_counts
@@ -822,20 +928,30 @@ pub fn run(args: &[String]) -> Result<u8, String> {
             );
             Ok(1)
         }
-        [command, mode, options @ ..]
-            if command == "check"
-                && matches!(mode.as_str(), "--staged" | "--tracked")
-                && options
-                    .iter()
-                    .all(|opt| matches!(opt.as_str(), "--report" | "--json"))
-                && options.iter().collect::<BTreeSet<_>>().len() == options.len() =>
-        {
+        [command, args @ ..] if command == "check" => {
+            let (mode, options) = match args {
+                [flag, options @ ..] if flag == "--staged" => (CheckMode::Staged, options),
+                [flag, options @ ..] if flag == "--tracked" => (CheckMode::Tracked, options),
+                [flag, base, head, options @ ..] if flag == "--range" => {
+                    (CheckMode::Range { base, head }, options)
+                }
+                _ => return Err(USAGE.to_owned()),
+            };
+            let new_names_only = options.iter().any(|opt| opt == "--new-names-only");
+            if options
+                .iter()
+                .any(|opt| !matches!(opt.as_str(), "--report" | "--json" | "--new-names-only"))
+                || options.iter().collect::<BTreeSet<_>>().len() != options.len()
+                || (mode == CheckMode::Tracked && new_names_only)
+            {
+                return Err(USAGE.to_owned());
+            }
             let cwd = env::current_dir().map_err(|error| error.to_string())?;
-            let repo = Repository::discover(&cwd)?;
+            let repo = Repository::discover(&cwd, mode)?;
             let CheckResult {
                 findings,
                 excluded_directories,
-            } = check(&repo, &rules, mode == "--staged")?;
+            } = check(&repo, &rules, mode, new_names_only)?;
             if options.iter().any(|option| option == "--json") {
                 let rows: Vec<_> = findings
                     .iter()

@@ -13,7 +13,7 @@ mod bundle;
 mod direct;
 pub(super) use bundle::Bundle;
 
-const SCRIPT: &str = include_str!("mini_macos.sh");
+const SCRIPT: &str = include_str!("mini-macos.sh");
 const TARGET: &str = "aarch64-apple-darwin";
 
 #[derive(Debug, Deserialize, Serialize)]

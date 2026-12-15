@@ -157,7 +157,7 @@ pub struct CiDeclaration {
     pub record_only_skip: bool,
     /// Skip docs-only pushes; the repository must check docs locally before shipping.
     pub skip_docs_only_push: bool,
-    pub file_name_check: bool,
+    pub file_name_check: FileNameCheck,
     pub rust: Option<RustCi>,
     pub bun: Option<BunCi>,
 }
@@ -390,6 +390,22 @@ fn generic_cargo_cpu(check: Option<&Value>) -> Result<bool, String> {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileNameCheck {
+    Off,
+    Tracked,
+    Changed,
+}
+
+pub fn file_name_check(ci: &Value) -> Result<FileNameCheck, String> {
+    match ci.get("fileNameCheck") {
+        None | Some(Value::Bool(false)) => Ok(FileNameCheck::Off),
+        Some(Value::Bool(true)) => Ok(FileNameCheck::Tracked),
+        Some(Value::String(value)) if value == "changed" => Ok(FileNameCheck::Changed),
+        _ => Err("ci.fileNameCheck は true、false、または changed を指定してください".into()),
+    }
+}
+
 /// `value` の object から軽い CI の宣言を読む。欄が無ければ `None`。
 pub fn ci_declaration(value: &Value) -> Result<Option<CiDeclaration>, String> {
     let object = value.as_object().ok_or("JSON object が必要です")?;
@@ -532,17 +548,17 @@ pub fn ci_declaration(value: &Value) -> Result<Option<CiDeclaration>, String> {
     };
     let record_only_skip = flag("recordOnlySkip")?;
     let skip_docs_only_push = flag("skipDocsOnlyPush")?;
-    let file_name_check = flag("fileNameCheck")?;
+    let file_name_check = file_name_check(&value["ci"])?;
     if record_only_skip && rust.as_ref().is_some_and(|rust| rust.jobs.is_some()) {
         return Err("ci.rust.jobs と ci.recordOnlySkip は併用できません".into());
     }
     if record_only_skip && skip_docs_only_push {
         return Err("ci.skipDocsOnlyPush と ci.recordOnlySkip は同時にtrueにできません".into());
     }
-    if file_name_check && skip_docs_only_push {
+    if file_name_check != FileNameCheck::Off && skip_docs_only_push {
         return Err("ci.fileNameCheck は ci.skipDocsOnlyPush と併用できません".into());
     }
-    if file_name_check
+    if file_name_check != FileNameCheck::Off
         && bun
             .as_ref()
             .is_some_and(|bun| bun.oxc_compare_placement.is_some())
@@ -1710,7 +1726,7 @@ mod tests {
                 generic_cpu: false,
                 record_only_skip: false,
                 skip_docs_only_push: false,
-                file_name_check: false,
+                file_name_check: FileNameCheck::Off,
                 rust: Some(RustCi {
                     workspaces: vec!["tools".into(), "packages/cli".into()],
                     test_runner: "cargo".into(),

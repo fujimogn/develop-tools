@@ -12,46 +12,209 @@ jobs:
           persist-credentials: false
       - name: Resolve Bun version
         id: develop-bun-version
+        shell: bash
         run: |
-          python3 -I - <<'PY'
-          import os, re, sys, tomllib
-          FIXED = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
-          def fail(message):
-              sys.exit("develop-bun-version: " + message)
-          declared = {}
-          try:
-              with open(".config/mise.toml", "rb") as handle:
-                  tools = tomllib.load(handle).get("tools")
-          except FileNotFoundError:
-              pass
-          except (OSError, tomllib.TOMLDecodeError) as error:
-              fail(".config/mise.toml を読めない: %s" % error)
-          else:
-              value = tools.get("bun") if isinstance(tools, dict) else None
-              if not isinstance(value, str) or not FIXED.fullmatch(value):
-                  fail(".config/mise.toml の [tools].bun は固定した x.y.z の文字列にする")
-              declared[".config/mise.toml"] = value
-          try:
-              with open(".tool-versions", encoding="utf-8") as handle:
-                  lines = handle.read().splitlines()
-          except FileNotFoundError:
-              lines = []
-          except (OSError, UnicodeDecodeError) as error:
-              fail(".tool-versions を読めない: %s" % error)
-          for line in lines:
-              fields = line.split("#", 1)[0].split()
-              if fields[:1] == ["bun"]:
-                  if len(fields) != 2 or not FIXED.fullmatch(fields[1]):
-                      fail(".tool-versions の bun は固定した x.y.z を 1 つだけ書く")
-                  if ".tool-versions" in declared:
-                      fail(".tool-versions に bun が複数ある")
-                  declared[".tool-versions"] = fields[1]
-          if not declared:
-              fail("bun の版が .config/mise.toml にも .tool-versions にも無い")
-          if len(set(declared.values())) != 1:
-              fail("bun の版が食い違う: %r" % declared)
-          open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8").write("version=%s\n" % next(iter(declared.values())))
-          PY
+          set -eu
+          # Inspect line-based TOML declarations before any tool is installed.
+          fixed_toml_version() {
+            if [[ ! -f $1 || ! -r $1 ]]; then
+              printf '%s\n' "$1 を読めない" >&2
+              return 1
+            fi
+            LC_ALL=C awk -v table="$2" -v wanted="$3" -f - "$1" <<'FIXED_TOML'
+          function trim(s) {
+              sub(/^[ \t]+/, "", s)
+              sub(/[ \t]+$/, "", s)
+              return s
+          }
+          function fail() {
+              print FILENAME ":" FNR " を読めない: unsupported or duplicate TOML declaration" > "/dev/stderr"
+              bad = 1
+              exit 1
+          }
+          function ancestors(path,    parts,i,prefix,n) {
+              n = split(path, parts, SUBSEP)
+              for (i = 1; i < n; i++) {
+                  prefix = prefix (i == 1 ? "" : SUBSEP) parts[i]
+                  if (assigned[prefix]) fail()
+                  implicit[prefix] = 1
+              }
+          }
+          # Keep the syntax around multilines, including an inline table's closing
+          # brace. Collapse their contents since a fixed version must be single-line.
+          function uncomment(s,    i,c,q,head,delimiter,tail,stop) {
+              for (i = 1; i <= length(s); i++) {
+                  c = substr(s, i, 1)
+                  if (q == "\"" && c == "\\") { i++; continue }
+                  if (q != "" && c == q) q = ""
+                  else if (q == "" && (c == "\"" || c == "'")) {
+                      delimiter = c c c
+                      if (substr(s, i, 3) != delimiter) { q = c; continue }
+                      head = substr(s, 1, i - 1)
+                      if (head !~ /=[ \t]*$/) fail()
+                      tail = substr(s, i + 3)
+                      stop = index(tail, delimiter)
+                      if (!stop) {
+                          multi = delimiter
+                          pending = head
+                          return ""
+                      }
+                      if (c == "\"" && index(substr(tail, 1, stop - 1), "\\")) fail()
+                      s = head "\"\"" substr(tail, stop + 3)
+                      i++
+                  }
+                  else if (q == "" && c == "#") return substr(s, 1, i - 1)
+              }
+              if (q != "") fail()
+              return s
+          }
+          function key(s,    part,out) {
+              s = trim(s)
+              while (match(s, keyPart)) {
+                  part = substr(s, 1, RLENGTH)
+                  s = trim(substr(s, RLENGTH + 1))
+                  if (part ~ /^["']/) part = substr(part, 2, length(part) - 2)
+                  # A quoted dot is a literal key character, while SUBSEP separates components.
+                  out = out (out == "" ? "" : SUBSEP) part
+                  if (s == "") return out
+                  if (substr(s, 1, 1) != ".") break
+                  s = trim(substr(s, 2))
+              }
+              fail()
+          }
+          # The supported one-line values in other keys may also be arrays or inline
+          # tables. Consume the whole value and reject duplicates in inline tables.
+          function value(    c,id,name,closing,token) {
+              rest = trim(rest)
+              c = substr(rest, 1, 1)
+              if (c == "[" || c == "{") {
+                  closing = (c == "[" ? "]" : "}")
+                  id = ++sequence
+                  rest = trim(substr(rest, 2))
+                  while (substr(rest, 1, 1) != closing) {
+                      if (c == "{") {
+                          if (!match(rest, keyPart)) fail()
+                          token = substr(rest, 1, RLENGTH)
+                          rest = trim(substr(rest, RLENGTH + 1))
+                          name = key(token)
+                          if (substr(rest, 1, 1) != "=" || inline[id, name]++) fail()
+                          rest = substr(rest, 2)
+                      }
+                      value()
+                      if (substr(rest, 1, 1) == closing) break
+                      if (substr(rest, 1, 1) != ",") fail()
+                      rest = trim(substr(rest, 2))
+                      if (c == "{" && substr(rest, 1, 1) == closing) fail()
+                  }
+                  rest = trim(substr(rest, 2))
+              } else {
+                  if (!match(rest, scalar)) fail()
+                  rest = trim(substr(rest, RLENGTH + 1))
+              }
+          }
+          BEGIN {
+              basic = "\"([^\"\\\\]|\\\\[btnfr\"\\\\])*\""
+              literal = "'[^']*'"
+              keyPart = "^([A-Za-z0-9_-]+|\"[^\"\\\\]+\"|'[^']+')"
+              scalar = "^(" basic "|" literal "|true|false|[+-]?(0|[1-9][0-9]*)(\\.[0-9]+)?([eE][+-]?[0-9]+)?)"
+          }
+          {
+              sub(/\r$/, "")
+              if ($0 ~ /[\001-\010\013-\037\177]/) fail()
+              if (multi != "") {
+                  stop = index($0, multi)
+                  if (multi == "\"\"\"" && index(stop ? substr($0, 1, stop - 1) : $0, "\\")) fail()
+                  if (!stop) next
+                  $0 = pending "\"\"" substr($0, stop + 3)
+                  multi = pending = ""
+              }
+              if ($0 ~ /^[ \t]*#/) next
+              line = trim(uncomment($0))
+              if (line == "") next
+              if (line ~ /^\[/) {
+                  if (line !~ /^\[[^]]+\]$/) fail()
+                  section = key(substr(line, 2, length(line) - 2))
+                  if (section == table SUBSEP wanted || index(section, table SUBSEP wanted SUBSEP) == 1) fail()
+                  ancestors(section)
+                  if (sections[section]++ || assigned[section]) fail()
+                  next
+              }
+              if (!match(line, /^[^=]+=/)) fail()
+              token = substr(line, 1, RLENGTH - 1)
+              raw = trim(substr(line, RLENGTH + 1))
+              name = key(token)
+              full = (section == "" ? name : section SUBSEP name)
+              ancestors(full)
+              if (assigned[full]++ || sections[full] || implicit[full]) fail()
+              if (full == table || index(full, table SUBSEP wanted SUBSEP) == 1) fail()
+              if (full == table SUBSEP wanted) {
+                  if (raw !~ /^("[0-9]+\.[0-9]+\.[0-9]+"|'[0-9]+\.[0-9]+\.[0-9]+')$/) {
+                      print FILENAME ": " wanted " は固定した x.y.z の文字列にする" > "/dev/stderr"
+                      bad = 1
+                      exit 1
+                  }
+                  pin = substr(raw, 2, length(raw) - 2)
+              } else {
+                  rest = raw
+                  value()
+                  if (rest != "") fail()
+              }
+          }
+          END {
+              if (bad) exit 1
+              if (multi != "") fail()
+              if (pin == "") {
+                  print FILENAME ": " wanted " に固定した x.y.z の文字列が必要" > "/dev/stderr"
+                  exit 1
+              }
+              print pin
+          }
+          FIXED_TOML
+          }
+
+          mise=
+          legacy=
+          if [[ -e .config/mise.toml || -L .config/mise.toml ]]; then
+            mise=$(fixed_toml_version .config/mise.toml tools bun)
+          fi
+          if [[ -e .tool-versions || -L .tool-versions ]]; then
+            if [[ ! -f .tool-versions || ! -r .tool-versions ]]; then
+              printf '%s\n' 'develop-bun-version: .tool-versions を読めない' >&2
+              exit 1
+            fi
+            if ! legacy=$(LC_ALL=C awk '
+              {
+                # Normalize legacy line separators before stripping comments.
+                n = split($0, lines, /[\r\013\014\034-\036]|\302\205|\342\200[\250\251]/)
+                for (i = 1; i <= n; i++) {
+                  line = lines[i]
+                  sub(/#.*/, "", line)
+                  gsub(/[\037]|\302\240|\341\232\200|\342\200[\200-\212\257]|\342\201\237|\343\200\200/, " ", line)
+                  sub(/^[ \t]+/, "", line)
+                  sub(/[ \t]+$/, "", line)
+                  fields_count = split(line, fields, /[ \t]+/)
+                  if (fields[1] != "bun") continue
+                  if (fields_count != 2 || fields[2] !~ /^[0-9]+\.[0-9]+\.[0-9]+$/) exit 2
+                  if (pin != "") exit 3
+                  pin = fields[2]
+                }
+              }
+              END { if (pin != "") print pin }
+            ' .tool-versions); then
+              # The awk result is discarded on any error.
+              printf '%s\n' 'develop-bun-version: .tool-versions は固定した x.y.z を一つだけ書く（複数行も不可）' >&2
+              exit 1
+            fi
+          fi
+          if [[ -z $mise && -z $legacy ]]; then
+            printf '%s\n' 'develop-bun-version: bun の版が .config/mise.toml にも .tool-versions にも無い' >&2
+            exit 1
+          fi
+          if [[ -n $mise && -n $legacy && $mise != "$legacy" ]]; then
+            printf '%s\n' 'develop-bun-version: bun の版が食い違う' >&2
+            exit 1
+          fi
+          printf 'version=%s\n' "${mise:-$legacy}" >> "$GITHUB_OUTPUT"
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: ${{ steps.develop-bun-version.outputs.version }}

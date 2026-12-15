@@ -30,8 +30,9 @@ cleanup() {
       "$case_dir"/cache/develop-tools/$version/$target.lock/pid \
       "$case_dir"/state/mise/tracked-configs/* \
       "$case_dir"/curl.log "$case_dir"/tar.log "$case_dir"/run.log "$case_dir"/attempts \
-      "$case_dir"/server.py "$case_dir"/server.log "$case_dir"/port "$case_dir"/leak \
-      "$case_dir"/stdout "$case_dir"/stderr "$case_dir"/jq.log "$case_dir"/snapshot.log
+      "$case_dir"/auth-http.server.ts "$case_dir"/server.log "$case_dir"/port "$case_dir"/leak \
+      "$case_dir"/stdout "$case_dir"/stdout.* "$case_dir"/stderr "$case_dir"/stderr.* \
+      "$case_dir"/jq.log "$case_dir"/snapshot.log
     rmdir "$case_dir"/cache/develop-tools/$version/$target.lock.reap \
       "$case_dir"/cache/develop-tools/$version/$target.lock \
       "$case_dir"/cache/develop-tools/$version/$target \
@@ -99,8 +100,14 @@ safe_args=
 skip=0
 header=
 for arg do
+  # The header value must never reach curl as a command-line argument.
+  case "$arg" in
+    Authorization:*|*fake-github-token*|*fake-gh-token*|*fake-token*)
+      printf '%s\n' 'Authorization was passed in argv' >&2
+      exit 70 ;;
+  esac
   if [ "$skip" -eq 1 ]; then
-    case "$arg" in Authorization:*) header=$arg ;; esac
+    if [ "$arg" = @- ]; then IFS= read -r header || exit 71; fi
     skip=0
     continue
   fi
@@ -170,7 +177,7 @@ run_resolver() {
     FAKE_HTTP_STATUS="${FAKE_HTTP_STATUS:-}" \
     FAKE_ARCH="${FAKE_ARCH:-x86_64}" \
     "$test_shell" "$resolver" "$mode" "$binary" "$@") \
-    > "$case_dir/stdout" 2> "$case_dir/stderr"
+    > "$case_dir/stdout${RESOLVER_OUTPUT_SUFFIX:-}" 2> "$case_dir/stderr${RESOLVER_OUTPUT_SUFFIX:-}"
   result=$?
   return "$result"
 }
@@ -540,14 +547,74 @@ fixture parallel_stale_lock
 lock=$case_dir/cache/develop-tools/$version/$target.lock
 mkdir -p "$lock"
 printf '99999999\n' > "$lock/pid"
-CURL_DELAY=0.2
-run_resolver ci parallel &
-first=$!
-run_resolver ci parallel &
-second=$!
-wait "$first" || fail_test 'first stale-lock invocation failed'
-wait "$second" || fail_test 'second stale-lock invocation failed'
-unset CURL_DELAY
+# Hold the waiter just after it sees the stale lock. Let the owner reclaim it
+# and start fetching, then let the waiter recheck the new, live lock.
+gate=$case_dir/fakebin
+cat > "$gate/stale-gates.sh" <<'SH'
+wait_for_gate() {
+  deadline=$(( $(date +%s) + 30 ))
+  until [ -f "$1" ]; do
+    if [ "$(date +%s)" -ge "$deadline" ]; then
+      printf 'stale-lock fixture did not reach %s\n' "${1##*/}" >&2
+      return 1
+    fi
+    /bin/sleep 0.05
+  done
+}
+SH
+STALE_MKDIR=$(real_command mkdir) || fail_test 'mkdir executable is required'
+export STALE_MKDIR
+cat > "$gate/mkdir" <<'SH'
+#!/bin/sh
+gate=${0%/*}
+. "$gate/stale-gates.sh"
+case "${STALE_CALLER:-}:${1:-}:${2:-}" in
+  waiter:-v:*.lock.reap)
+    : > "$gate/stale-seen"
+    wait_for_gate "$gate/owner-fetching" || exit 1
+    ;;
+esac
+exec "$STALE_MKDIR" "$@"
+SH
+mv "$gate/curl" "$gate/curl-original"
+cat > "$gate/curl" <<'SH'
+#!/bin/sh
+gate=${0%/*}
+. "$gate/stale-gates.sh"
+if [ "${STALE_CALLER:-}" = owner ] && [ "$1" != --help ] && [ ! -f "$gate/owner-fetching" ]; then
+  : > "$gate/owner-fetching"
+  wait_for_gate "$gate/waiter-blocked" || exit 1
+fi
+exec "$gate/curl-original" "$@"
+SH
+cat > "$gate/sleep" <<'SH'
+#!/bin/sh
+gate=${0%/*}
+. "$gate/stale-gates.sh"
+[ "${STALE_CALLER:-}" = waiter ] || exit 1
+: > "$gate/waiter-blocked"
+wait_for_gate "$gate/owner-finished"
+SH
+chmod +x "$gate/mkdir" "$gate/curl" "$gate/sleep"
+# shellcheck disable=SC1091
+. "$gate/stale-gates.sh"
+STALE_CALLER=waiter RESOLVER_OUTPUT_SUFFIX=.waiter run_resolver ci waiter &
+waiter=$!
+if ! wait_for_gate "$gate/stale-seen"; then
+  : > "$gate/owner-finished"
+  wait "$waiter" || :
+  fail_test "waiter did not observe the stale lock: $(cat "$case_dir/stderr.waiter")"
+fi
+(STALE_CALLER=owner RESOLVER_OUTPUT_SUFFIX=.owner run_resolver ci owner)
+owner_result=$?
+: > "$gate/owner-finished"
+wait "$waiter"
+waiter_result=$?
+unset STALE_MKDIR
+[ "$owner_result" -eq 0 ] || fail_test "stale-lock owner failed ($owner_result): $(cat "$case_dir/stderr.owner")"
+[ "$waiter_result" -eq 0 ] || fail_test "stale-lock waiter failed ($waiter_result): $(cat "$case_dir/stderr.waiter")"
+assert_contains "$(cat "$case_dir/stdout.owner")" 'ran:owner'
+assert_contains "$(cat "$case_dir/stdout.waiter")" 'ran:waiter'
 [ "$(wc -l < "$case_dir/curl.log")" -eq 2 ] || fail_test 'stale-lock callers fetched twice'
 printf 'ok: parallel stale lock recovery\n'
 
@@ -570,6 +637,22 @@ for source in github gh anonymous; do
 done
 unset TEST_GITHUB_TOKEN TEST_GH_TOKEN EXPECT_TOKEN
 printf 'ok: token selection and anonymous fallback\n'
+
+for style in cr lf; do
+  fixture "malformed_token_$style"
+  case "$style" in
+    cr) line_break=$(printf '\r') ;;
+    lf) line_break='
+' ;;
+  esac
+  TEST_GITHUB_TOKEN="invalid-fake${line_break}token" TEST_GH_TOKEN=unused-fake-token
+  run_resolver ci
+  [ "$result" -ne 0 ] || fail_test 'token with a line break was accepted'
+  assert_contains "$(cat "$case_dir/stderr")" '認証 token に改行'
+  [ ! -e "$case_dir/curl.log" ] || fail_test 'token with a line break reached a request'
+done
+unset TEST_GITHUB_TOKEN TEST_GH_TOKEN
+printf 'ok: invalid Authorization header values fail before a request\n'
 
 fixture auth_rejected
 TEST_GITHUB_TOKEN=fake-token EXPECT_TOKEN=fake-token FAKE_HTTP_STATUS=401
@@ -605,63 +688,44 @@ printf 'ok: authenticated SHA256SUMS and manifest verification\n'
 fi
 
 fixture auth_http
-cat > "$case_dir/server.py" <<'PY'
-import sys
-import time
+cat > "$case_dir/auth-http.server.ts" <<'TS'
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 
-def trace(step):
-    print(f"readiness {time.time():.6f} server: {step}", file=sys.stderr, flush=True)
+const [root, asset, version] = Bun.argv.slice(2);
+if (!root || !asset || !version) throw new Error("expected fixture root, asset and version");
 
-trace("Python started")
-import http.server
-import json
-import pathlib
-import socketserver
-
-root = pathlib.Path(sys.argv[1])
-asset = sys.argv[2]
-
-class Handler(http.server.BaseHTTPRequestHandler):
-    def log_message(self, *_args):
-        pass
-
-    def do_GET(self):
-        if self.path.endswith('/releases/tags/v0.1.0'):
-            body = json.dumps({'assets': [{'name': asset, 'id': 11}, {'name': 'SHA256SUMS', 'id': 12}]}).encode()
-        elif self.path.endswith('/releases/assets/11'):
-            attempts = root / 'attempts'
-            count = int(attempts.read_text()) + 1 if attempts.exists() else 1
-            attempts.write_text(str(count))
-            if count == 1:
-                self.send_error(503)
-                return
-            self.send_response(302)
-            self.send_header('Location', f'http://localhost:{self.server.server_address[1]}/blob')
-            self.end_headers()
-            return
-        elif self.path.endswith('/releases/assets/12'):
-            body = (root / 'releases' / 'SHA256SUMS').read_bytes()
-        elif self.path == '/blob':
-            if self.headers.get('Authorization'):
-                (root / 'leak').write_text('authorization forwarded')
-                self.send_error(400)
-                return
-            body = (root / 'releases' / asset).read_bytes()
-        else:
-            self.send_error(404)
-            return
-        self.send_response(200)
-        self.send_header('Content-Length', str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-
-# HTTPServer.server_bind resolves the loopback name before it starts listening.
-server = socketserver.TCPServer(('127.0.0.1', 0), Handler)
-trace("bind/listen complete")
-print(server.server_address[1], flush=True)
-trace("port written")
-server.serve_forever()
-PY
+let attempts = 0;
+const server = Bun.serve({
+  hostname: "127.0.0.1",
+  port: 0,
+  fetch(request, server) {
+    const pathname = new URL(request.url).pathname;
+    if (pathname.endsWith("/releases/tags/v" + version)) {
+      return Response.json({ assets: [{ name: asset, id: 11 }, { name: "SHA256SUMS", id: 12 }] });
+    }
+    if (pathname.endsWith("/releases/assets/11")) {
+      attempts += 1;
+      writeFileSync(join(root, "attempts"), String(attempts));
+      if (attempts === 1) return new Response(null, { status: 503 });
+      return Response.redirect("http://localhost:" + server.port + "/blob", 302);
+    }
+    if (pathname.endsWith("/releases/assets/12")) {
+      return new Response(Bun.file(join(root, "releases", "SHA256SUMS")));
+    }
+    if (pathname === "/blob") {
+      if (request.headers.has("Authorization")) {
+        writeFileSync(join(root, "leak"), "authorization forwarded");
+        return new Response(null, { status: 400 });
+      }
+      return new Response(Bun.file(join(root, "releases", asset)));
+    }
+    return new Response(null, { status: 404 });
+  },
+});
+console.error("readiness: bound to loopback");
+console.log(server.port);
+TS
 cat > "$case_dir/fakebin/curl" <<'BASH'
 #!/usr/bin/env bash
 if [[ $1 == --help ]]; then printf '%s\n' '--retry-all-errors'; exit 0; fi
@@ -676,56 +740,30 @@ done
 exec "$REAL_CURL" "${args[@]}"
 BASH
 chmod +x "$case_dir/fakebin/curl"
-# The server writes one line after bind/listen; if it exits first, the FIFO reaches EOF.
-mkfifo "$case_dir/port" || fail_test 'could not create fake server readiness FIFO'
-(
-  printf 'readiness %s writer: opening FIFO\n' "$(date +%s)" >&2
-  exec > "$case_dir/port" || exit 1
-  printf 'readiness %s writer: FIFO opened\n' "$(date +%s)" >&2
-  exec python3 -u "$case_dir/server.py" "$case_dir" "$asset"
-) 2> "$case_dir/server.log" &
+# Publish a complete port line only after bind. Reading a regular file cannot
+# block while the server starts, so the shell can check both exit and the deadline.
+: > "$case_dir/port" || fail_test 'could not create fake server readiness file'
+bun "$case_dir/auth-http.server.ts" "$case_dir" "$asset" "$version" \
+  > "$case_dir/port" 2> "$case_dir/server.log" &
 server_pid=$!
-# Bound both opening and reading the FIFO; report the deadline separately from EOF.
-if TEST_SERVER_PORT=$(python3 -c '
-import signal
-import sys
-import time
-
-def trace(step):
-    print(f"readiness {time.time():.6f} reader: {step}", file=sys.stderr, flush=True)
-
-signal.signal(signal.SIGALRM, lambda *_: sys.exit(124))
-signal.alarm(30)
-try:
-    trace("opening FIFO")
-    with open(sys.argv[1], "rb") as readiness:
-        trace("FIFO opened")
-        port = readiness.readline()
-        trace(f"readline returned {len(port)} bytes")
-except OSError as error:
-    print(error, file=sys.stderr)
-    sys.exit(2)
-signal.alarm(0)
-if not port.endswith(b"\n"):
-    sys.exit(1)
-sys.stdout.buffer.write(port)
-' "$case_dir/port"); then
-  case "$TEST_SERVER_PORT" in
-    ''|*[!0-9]*) fail_test "fake server sent an invalid readiness port: $(cat "$case_dir/server.log")" ;;
-  esac
-else
-  readiness_status=$?
-  if [ "$readiness_status" -eq 124 ]; then
+deadline=$(( $(date +%s) + 30 ))
+while ! IFS= read -r TEST_SERVER_PORT < "$case_dir/port"; do
+  if ! kill -0 "$server_pid" 2>/dev/null; then
+    server_exit=0
+    wait "$server_pid" || server_exit=$?
+    server_pid=
+    fail_test "fake server exited before readiness (exit $server_exit): $(cat "$case_dir/server.log")"
+  fi
+  if [ "$(date +%s)" -ge "$deadline" ]; then
     printf 'readiness timeout: server process (PID, state, command)\n' >&2
     ps -o pid= -o stat= -o comm= -p "$server_pid" >&2 || :
     fail_test "fake server readiness timed out: $(cat "$case_dir/server.log")"
   fi
-  [ "$readiness_status" -eq 1 ] || fail_test "could not read fake server readiness (exit $readiness_status): $(cat "$case_dir/server.log")"
-  server_exit=0
-  wait "$server_pid" || server_exit=$?
-  server_pid=
-  fail_test "fake server exited before readiness (exit $server_exit): $(cat "$case_dir/server.log")"
-fi
+  sleep 0.05
+done
+case "$TEST_SERVER_PORT" in
+  ''|*[!0-9]*) fail_test "fake server sent an invalid readiness port: $(cat "$case_dir/server.log")" ;;
+esac
 REAL_CURL=$(real_command curl)
 TEST_GITHUB_TOKEN=fake-token
 run_resolver ci

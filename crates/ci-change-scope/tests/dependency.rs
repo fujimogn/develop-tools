@@ -668,8 +668,26 @@ fn proves_generated_bun_setup_from_tracked_version_inputs() {
     ]);
     assert_eq!(check(root, &expected).unwrap(), expected);
 
+    let mut previous: yaml_serde::Value = yaml_serde::from_str(BUN_SETUP).unwrap();
+    let resolver = previous["jobs"]["bun"]["steps"][1]
+        .as_mapping_mut()
+        .unwrap();
+    resolver.remove(yaml_serde::Value::from("shell"));
+    resolver.insert(
+        yaml_serde::Value::from("run"),
+        yaml_serde::Value::from(include_str!("../src/fixtures/previous-bun-version.txt")),
+    );
+    fs::write(
+        root.join(".github/workflows/ci-develop.yml"),
+        yaml_serde::to_string(&previous).unwrap(),
+    )
+    .unwrap();
+    git(root, &["add", "-A"]);
+    assert_eq!(check(root, &expected).unwrap(), expected);
+
     for (before, after) in [
-        ("python3 -I -", "python3 -"),
+        ("shell: bash", "shell: sh"),
+        ("LC_ALL=C awk", "LC_ALL=C true"),
         (".config/mise.toml", "TODO.md"),
         (
             "0c5077e51419868618aeaa5fe8019c62421857d6",

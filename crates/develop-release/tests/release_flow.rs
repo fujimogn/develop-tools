@@ -9,7 +9,6 @@ use std::cell::{Cell, RefCell};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Command, Output};
-use std::sync::OnceLock;
 
 struct Fixture {
     _temp: tempfile::TempDir,
@@ -1935,25 +1934,10 @@ impl Transport for CountingTransport {
     }
 }
 
-/// 偽の `op` は test binary で 1 回だけ書く（別の test の fork と書き込みが競合して ETXTBSY になるため）。
-fn fake_op() -> &'static Path {
-    static FAKE_OP: OnceLock<tempfile::TempDir> = OnceLock::new();
-    FAKE_OP
-        .get_or_init(|| {
-            let dir = tempfile::tempdir().unwrap();
-            let path = dir.path().join("fake-op");
-            std::fs::write(
-                &path,
-                format!(
-                    "#!/bin/sh\n[ \"$1\" = read ] && [ \"$2\" = '{NOTES_KEY_REF}' ] || exit 7\nprintf 'test-api-key'\n"
-                ),
-            )
-            .unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-            dir
-        })
-        .path()
-}
+const FAKE_OP: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/fixtures/fake-op-release-flow.sh"
+);
 
 /// 環境側の設定と台帳を置く一時の場所。
 struct NotesEnv {
@@ -1992,7 +1976,7 @@ impl NotesEnv {
     fn runtime<'a>(&self, transport: &'a dyn Transport) -> AiRuntime<'a> {
         AiRuntime {
             home: self.temp.path().join("home"),
-            op_program: fake_op().join("fake-op"),
+            op_program: FAKE_OP.into(),
             op_service_account_token: Some("test-token".to_owned()),
             transport,
         }
@@ -3570,7 +3554,7 @@ fn english_additions_ai_input_removes_the_stamp_but_keeps_the_supplement() {
     );
     let runtime = AiRuntime {
         home: env.temp.path().to_owned(),
-        op_program: fake_op().join("fake-op"),
+        op_program: FAKE_OP.into(),
         op_service_account_token: Some("fixture".to_owned()),
         transport: &transport,
     };

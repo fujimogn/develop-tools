@@ -1,9 +1,7 @@
 //! 核の `run` を fixture の transport と偽の `op` で回す。本物の API は呼ばない。
 
 use std::cell::{Cell, RefCell};
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 
 use island_llm::settings::{self, Audience, SettingsError};
 use island_llm::transport::{ApiRequest, ApiResponse, FailureKind, Transport, TransportError};
@@ -51,28 +49,8 @@ impl Transport for FixtureTransport {
     }
 }
 
-/// 偽の `op` は test binary で 1 回だけ書く。test ごとに書くと、別の test の fork が書き込み中の
-/// fd を持ったまま exec する競合（ETXTBSY）で `op` の起動が落ちる。呼ばれた印は、子に渡る
-/// service account の token（= 各 test の一時 directory）の下に置く。
-fn fake_op() -> &'static Path {
-    static FAKE_OP: OnceLock<TempDir> = OnceLock::new();
-    FAKE_OP
-        .get_or_init(|| {
-            let dir = tempfile::tempdir().expect("fake op directory");
-            let path = dir.path().join("fake-op");
-            std::fs::write(
-                &path,
-                format!(
-                    "#!/bin/sh\n: > \"$OP_SERVICE_ACCOUNT_TOKEN/op-called\"\n[ \"$1\" = read ] && [ \"$2\" = '{KEY_REF}' ] || exit 7\nprintf 'test-api-key'\n"
-                ),
-            )
-            .expect("fake op");
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
-                .expect("make fake op executable");
-            dir
-        })
-        .path()
-}
+// Keep the executable in the checkout so concurrent tests never race with a writer.
+const FAKE_OP: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/fake-op.sh");
 
 struct Setup {
     temp: TempDir,
@@ -88,7 +66,7 @@ impl Setup {
     fn runtime<'a>(&self, transport: &'a dyn Transport) -> Runtime<'a> {
         Runtime {
             home: self.temp.path().join("home"),
-            op_program: fake_op().join("fake-op"),
+            op_program: PathBuf::from(FAKE_OP),
             op_service_account_token: Some(self.temp.path().display().to_string()),
             ledger: self.ledger(),
             transport,

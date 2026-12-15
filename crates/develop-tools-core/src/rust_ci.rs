@@ -13,7 +13,7 @@ pub const CARGO_NEXTEST: &str = "cargo nextest run --workspace --locked --lib --
 pub const RUST_CACHE: &str =
     "Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3";
 pub const NEXTEST_INSTALL: &str =
-    "taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0";
+    "taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1";
 const NEXTEST_VERSION: &str = "0.9.152";
 const TOOLCHAIN_CACHE: &str = "55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0";
 
@@ -98,7 +98,18 @@ pub fn push_steps(out: &mut String, rust: &RustCi, job: Option<&RustCiJob>) {
                 }
             })
             .collect();
-        let python_files = serde_json::to_string(&files).expect("valid paths");
+        let script = crate::bun_version::FIXED_TOML_VERSION;
+        out.push_str("      - name: Verify fixed Rust toolchains\n        shell: bash\n        run: |\n          set -eu\n");
+        for line in script.lines() {
+            let _ = writeln!(out, "          {line}");
+        }
+        for file in &files {
+            let file = file.replace('\'', "'\\''");
+            let _ = writeln!(
+                out,
+                "          fixed_toml_version './{file}' toolchain channel >/dev/null"
+            );
+        }
         let hash_args = files
             .iter()
             .map(|file| format!("'{}'", file.replace('\'', "''")))
@@ -109,7 +120,7 @@ pub fn push_steps(out: &mut String, rust: &RustCi, job: Option<&RustCiJob>) {
         );
         let _ = write!(
             out,
-            "      - name: Verify fixed Rust toolchains\n        run: |\n          python3 - <<'PY'\n          import re, sys, tomllib\n          for path in {python_files}:\n              try:\n                  with open(path, 'rb') as source:\n                      channel = tomllib.load(source).get('toolchain', {{}}).get('channel')\n              except (OSError, tomllib.TOMLDecodeError) as error:\n                  sys.exit(f'Invalid Rust toolchain {{path}}: {{error}}')\n              if not isinstance(channel, str) or not re.fullmatch(r'[0-9]+\\.[0-9]+\\.[0-9]+', channel):\n                  sys.exit(f'Rust toolchain must use a fixed x.y.z channel: {{path}}')\n          PY\n      - name: Restore Rust toolchains\n        id: rust-toolchain-restore\n        uses: actions/cache/restore@{TOOLCHAIN_CACHE}\n        continue-on-error: true\n        with:\n          path: |\n            ~/.rustup/toolchains\n            ~/.rustup/update-hashes\n          key: {key}\n"
+            "      - name: Restore Rust toolchains\n        id: rust-toolchain-restore\n        uses: actions/cache/restore@{TOOLCHAIN_CACHE}\n        continue-on-error: true\n        with:\n          path: |\n            ~/.rustup/toolchains\n            ~/.rustup/update-hashes\n          key: {key}\n"
         );
         Some(key)
     } else {

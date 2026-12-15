@@ -256,7 +256,11 @@ fn high_or_unreadable_load_does_not_block_and_is_recorded() {
                 .join(".cache/develop-tools/heavy-check/wait.jsonl"),
         )
         .unwrap();
-        let event: serde_json::Value = serde_json::from_str(&log).unwrap();
+        let event: serde_json::Value = log
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .find(|row| row["event"] == "acquired")
+            .expect("wait log contains the acquisition");
         assert_eq!(event["load1"], expected);
         assert!(event["lockWaitMs"].is_u64());
     }
@@ -295,6 +299,223 @@ fn configured_second_slot_runs_while_the_legacy_slot_is_held() {
         "second slot did not run while the first was held: {}",
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+fn wait_until_event(reader: &mut BufReader<UnixStream>, event: &str) -> serde_json::Value {
+    reader
+        .get_ref()
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    loop {
+        let mut line = String::new();
+        assert_ne!(
+            reader.read_line(&mut line).unwrap(),
+            0,
+            "worker exited before {event}"
+        );
+        let row: serde_json::Value = serde_json::from_str(&line).unwrap();
+        if row["event"] == event {
+            return row;
+        }
+    }
+}
+
+fn wait_until_queued(stream: UnixStream) -> u64 {
+    wait_until_event(&mut BufReader::new(stream), "queued")["ticket"]
+        .as_u64()
+        .unwrap()
+}
+
+#[test]
+fn queued_head_rereads_slots_and_parallelism_without_losing_fifo_order() {
+    let home = support::fixture();
+    configure_admission(home.path(), 1);
+    let source = support::Source {
+        account: home.path().into(),
+        home: None,
+    };
+    let state = state::prepare(&source, &StateLayout::default(), &NativeFilesystem).unwrap();
+    assert_eq!(
+        unsafe { libc::flock(state.slot().as_raw_fd(), libc::LOCK_EX) },
+        0
+    );
+    let spawn = |script: &str| {
+        let mut command = fixture_cli(home.path(), false);
+        command
+            .stdin(Stdio::piped())
+            .env_remove("CARGO_BUILD_JOBS")
+            .env_remove("NEXTEST_TEST_THREADS")
+            .args(["--", "/bin/sh", "-c", script]);
+        let reader = events(&mut command);
+        let child = supervisor::spawn(&mut command).unwrap();
+        (child, wait_until_queued(reader))
+    };
+    let (mut first, first_ticket) =
+        spawn(r#"read release; printf '%s:%s' "$CARGO_BUILD_JOBS" "$NEXTEST_TEST_THREADS""#);
+    let (mut second, second_ticket) = spawn("printf second");
+    let policy = home
+        .path()
+        .join(".config/develop-tools/heavy-check-slot.json");
+    std::fs::write(
+        &policy,
+        r#"{"slots":2,"cargoBuildJobs":6,"nextestTestThreads":4}"#,
+    )
+    .unwrap();
+    // The first worker may hold slot 2, but its payload stays in read until
+    // its stdin is released. A younger worker cannot use that slot first.
+    let younger_waited = wait_for_child(&mut second).is_none();
+    drop(first.stdin.take());
+    let admitted_with_legacy_held = wait_for_child(&mut first).is_some();
+    drop(state);
+    let output = first.wait_with_output().unwrap();
+    let next = second.wait_with_output().unwrap();
+    assert!(first_ticket < second_ticket);
+    assert!(younger_waited);
+    assert!(admitted_with_legacy_held, "{output:?}");
+    assert_eq!(output.stdout, b"6:4");
+    assert_eq!(next.stdout, b"second");
+}
+
+#[test]
+fn queued_head_keeps_last_valid_settings_when_the_policy_breaks() {
+    let home = support::fixture();
+    configure_admission(home.path(), 1);
+    let policy = home
+        .path()
+        .join(".config/develop-tools/heavy-check-slot.json");
+    std::fs::write(&policy, r#"{"slots":1,"cargoBuildJobs":5}"#).unwrap();
+    let source = support::Source {
+        account: home.path().into(),
+        home: None,
+    };
+    let state = state::prepare(&source, &StateLayout::default(), &NativeFilesystem).unwrap();
+    assert_eq!(
+        unsafe { libc::flock(state.slot().as_raw_fd(), libc::LOCK_EX) },
+        0
+    );
+    let mut command = fixture_cli(home.path(), false);
+    command.env_remove("CARGO_BUILD_JOBS").args([
+        "--",
+        "/bin/sh",
+        "-c",
+        r#"printf '%s' "$CARGO_BUILD_JOBS""#,
+    ]);
+    let stream = events(&mut command);
+    let mut child = supervisor::spawn(&mut command).unwrap();
+    wait_until_queued(stream);
+
+    std::fs::write(policy, "{").unwrap();
+    drop(state);
+    let status = wait_for_child(&mut child);
+    if status.is_none() {
+        let _ = child.kill();
+    }
+    let output = child.wait_with_output().unwrap();
+    assert!(status.is_some_and(|status| status.success()), "{output:?}");
+    assert_eq!(output.stdout, b"5");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("keeping the last valid"),
+        "{output:?}"
+    );
+}
+
+#[test]
+fn shrinking_counts_retired_holders_and_preserves_their_inherited_capability() {
+    use develop_tools_core::heavy_check::queue::Ticket;
+    use std::io::Write;
+    use std::os::fd::OwnedFd;
+    let home = support::fixture();
+    configure_admission(home.path(), 2);
+    let source = support::Source {
+        account: home.path().into(),
+        home: None,
+    };
+    let legacy = state::prepare(&source, &StateLayout::default(), &NativeFilesystem).unwrap();
+    assert_eq!(
+        unsafe { libc::flock(legacy.slot().as_raw_fd(), libc::LOCK_EX) },
+        0
+    );
+
+    let mut command = fixture_cli(home.path(), false);
+    command.stdin(Stdio::piped()).args(["--", "/bin/sh", "-c",
+        r#"read start; "$1" --cli-fixture "$2" real -- /bin/sh -c 'exit 0'; result=$?; echo "$result"; read done; exit "$result""#,
+        "fixture"])
+        .arg(support::harness_executable()).arg(home.path());
+    let mut holder_events = BufReader::new(events(&mut command));
+    let mut holder = supervisor::spawn(&mut command).unwrap();
+    wait_until_event(&mut holder_events, "acquired");
+
+    // Keep the waiter from refreshing the old policy while the legacy slot is
+    // released. Only the head ticket can refresh and acquire a slot.
+    let barrier = Ticket::register(
+        state::prepare(&source, &StateLayout::default(), &NativeFilesystem).unwrap(),
+    )
+    .unwrap();
+    let (waiter_stderr, stderr_writer) = UnixStream::pair().unwrap();
+    let mut command = fixture_cli(home.path(), true);
+    command.args(["--", "/bin/sh", "-c", "exit 0"]);
+    command.stderr(Stdio::from(OwnedFd::from(stderr_writer)));
+    let event_stream = events(&mut command);
+    let mut waiter = supervisor::spawn(&mut command).unwrap();
+    drop(command);
+    let ticket = wait_until_queued(event_stream);
+    configure_admission(home.path(), 1);
+    drop(legacy);
+    drop(barrier);
+    let mut waiter_stderr = BufReader::new(waiter_stderr);
+    let waited_with_only_retired_holder = wait_for_head_heartbeats(&mut waiter_stderr, ticket);
+    holder
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(b"start\n")
+        .unwrap();
+    drop(holder.stdin.take());
+    let nested = holder.wait_with_output().unwrap();
+    let admitted = wait_for_child(&mut waiter);
+    if admitted.is_none() {
+        let _ = waiter.kill();
+    }
+    let output = waiter.wait_with_output().unwrap();
+    let mut stderr = String::new();
+    waiter_stderr.read_to_string(&mut stderr).unwrap();
+    assert!(
+        matches!(waited_with_only_retired_holder, Ok(true)),
+        "waiter did not remain queued at the head: {waited_with_only_retired_holder:?}; {stderr}"
+    );
+    assert!(nested.status.success(), "{nested:?}");
+    assert_eq!(nested.stdout, b"0\n");
+    assert!(
+        admitted.is_some_and(|status| status.success()),
+        "{output:?}; {stderr}"
+    );
+}
+
+fn wait_for_head_heartbeats(
+    reader: &mut BufReader<UnixStream>,
+    ticket: u64,
+) -> std::io::Result<bool> {
+    let head_suffix = format!("; head ticket={ticket}");
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let mut line = String::new();
+    let mut heartbeats = 0;
+    while heartbeats < 2 {
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        if remaining.is_zero() {
+            return Ok(false);
+        }
+        reader.get_ref().set_read_timeout(Some(remaining))?;
+        line.clear();
+        if reader.read_line(&mut line)? == 0 || line.starts_with("acquired after ") {
+            return Ok(false);
+        }
+        if line.starts_with("still waiting after ") && line.trim_end().ends_with(&head_suffix) {
+            // The first heartbeat can see the new head after an attempt
+            // blocked by the barrier. The next confirms an attempt as head.
+            heartbeats += 1;
+        }
+    }
+    Ok(true)
 }
 
 fn wait_for_child(child: &mut std::process::Child) -> Option<std::process::ExitStatus> {
@@ -409,6 +630,12 @@ fn headless_context_isolated_even_when_account_root_writable() {
     assert_eq!(ev.last().unwrap()["context"], "headless-sandbox");
     assert_eq!(ev.last().unwrap()["isolated"], true);
     assert!(!root.path().join(".cache").exists());
+    let log =
+        std::fs::read_to_string(sandbox.join(state::STATE_RELATIVE).join("wait.jsonl")).unwrap();
+    let row: serde_json::Value = serde_json::from_str(&log).unwrap();
+    assert_eq!(row["event"], "completed");
+    assert_eq!(row["context"], "headless-sandbox");
+    assert_eq!(row["isolated"], true);
     assert!(
         sandbox
             .join(".cache/develop-tools/heavy-check/slot.lock")
@@ -812,4 +1039,178 @@ fn unknown_executor_context_is_usage_error_without_admission() {
         .unwrap();
     assert_eq!(output.status.code(), Some(2));
     assert!(!home.path().join(".cache").exists());
+}
+
+#[test]
+fn wait_log_pairs_a_compatible_acquisition_with_the_supervised_result() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = support::fixture();
+    let repo = support::directory(&home.path().join("sample-repo"));
+    assert!(
+        develop_tools_core::git(&repo)
+            .args(["init", "--quiet"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let wrapper = repo.join("bin/_verify-body");
+    fs::create_dir(wrapper.parent().unwrap()).unwrap();
+    fs::write(&wrapper, "#!/bin/sh\nexit 75\n").unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let mut command = fixture_cli(home.path(), false);
+    let event_stream = events(&mut command);
+    let output = command
+        .current_dir(&repo)
+        .args([
+            "--",
+            "bin/_verify-body",
+            "--heavy",
+            "secret-fixture-fragment",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+
+    let log = fs::read_to_string(
+        home.path()
+            .join(".cache/develop-tools/heavy-check/wait.jsonl"),
+    )
+    .unwrap();
+    let rows: Vec<serde_json::Value> = log
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let [acquired, complete] = &rows[..] else {
+        panic!("expected acquisition and completion, got {rows:?}");
+    };
+    assert_eq!(acquired["event"], "acquired");
+    assert!(acquired["timestampEpochMs"].is_u64());
+    assert!(acquired["lockWaitMs"].is_u64());
+    assert!(
+        acquired
+            .get("load1")
+            .is_some_and(|value| value.is_number() || value.is_null())
+    );
+
+    assert_eq!(complete["event"], "completed");
+    assert!(complete["timestampEpochMs"].is_u64());
+    assert!(complete["checkMs"].is_u64());
+    assert_eq!(complete["context"], "host");
+    assert_eq!(complete["result"], 1);
+    assert_eq!(complete["isolated"], false);
+    assert_eq!(complete["reused"], false);
+    assert!(acquired["runId"].as_str().is_some_and(|id| !id.is_empty()));
+    assert_eq!(complete["runId"], acquired["runId"]);
+    for row in &rows {
+        assert_eq!(row["repo"], "sample-repo");
+        assert_eq!(row["command"], "bin/_verify-body --heavy");
+    }
+    assert!(!log.contains("secret-fixture-fragment"));
+    assert!(!log.contains(repo.to_str().unwrap()));
+    for event in read_events(event_stream) {
+        assert!(event.get("repo").is_none());
+        assert!(event.get("command").is_none());
+        assert!(event.get("runId").is_none());
+    }
+}
+
+#[test]
+fn wait_log_rotates_a_full_generation_without_copying_an_unknown_executable() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
+
+    let home = support::fixture();
+    let state = home.path().join(state::STATE_RELATIVE);
+    drop(
+        state::prepare(
+            &support::Source {
+                account: home.path().into(),
+                home: None,
+            },
+            &StateLayout::default(),
+            &NativeFilesystem,
+        )
+        .unwrap(),
+    );
+
+    let install = |path: &Path, content: &[u8], mode| {
+        fs::write(path, content).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let current = state.join("wait.jsonl");
+    let previous = state.join("wait.jsonl.1");
+    let legacy = format!(
+        "{:<127}\n",
+        r#"{"event":"acquired","timestampEpochMs":0,"lockWaitMs":0,"load1":null}"#
+    );
+    let full = legacy.repeat(4 * 1024 * 1024 / legacy.len());
+    install(&current, full.as_bytes(), 0o600);
+    install(&previous, legacy.as_bytes(), 0o600);
+    let mut reader = fs::File::open(&current).unwrap();
+
+    let executable = home.path().join("secret-unknown-executable");
+    install(&executable, b"#!/bin/sh\nexit 3\n", 0o700);
+    let output = fixture_cli(home.path(), false)
+        .arg("--")
+        .arg(executable)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+
+    let mut snapshot = String::new();
+    reader.read_to_string(&mut snapshot).unwrap();
+    assert!(
+        snapshot == full,
+        "open reader did not retain the full generation"
+    );
+    assert!(
+        fs::read_to_string(previous).unwrap() == full,
+        "rotation did not save exactly the full generation"
+    );
+    let log = fs::read_to_string(current).unwrap();
+    assert!(log.len() < 1024);
+    assert!(!log.contains("secret-unknown-executable"));
+    let rows: Vec<serde_json::Value> = log
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["command"], "other");
+    assert_eq!(rows[1]["result"], 3);
+}
+
+#[test]
+fn unsafe_wait_log_does_not_change_the_payload_result_or_write_through_a_symlink() {
+    use std::fs;
+
+    let home = support::fixture();
+    drop(
+        state::prepare(
+            &support::Source {
+                account: home.path().into(),
+                home: None,
+            },
+            &StateLayout::default(),
+            &NativeFilesystem,
+        )
+        .unwrap(),
+    );
+
+    let target = home.path().join("sentinel");
+    fs::write(&target, b"unchanged\n").unwrap();
+    let log = home.path().join(state::STATE_RELATIVE).join("wait.jsonl");
+    std::os::unix::fs::symlink(&target, &log).unwrap();
+
+    let output = fixture_cli(home.path(), false)
+        .args(["--", "/bin/sh", "-c", "exit 9"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(9), "{output:?}");
+    assert_eq!(fs::read(target).unwrap(), b"unchanged\n");
+    assert!(fs::symlink_metadata(log).unwrap().is_symlink());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("heavy-check wait record:"));
 }

@@ -119,5 +119,5 @@
       "leadingDot": true
     }
   ],
-  "pending": "Python は用途確認後に導入する。import 用は snake_case、直接実行するスクリプトは kebab-case。TOML・YAML・SQL・Astro・systemd unit は棚卸しに留める。"
+  "pending": "Python を扱う場合、import 用は snake_case、直接実行するスクリプトは kebab-case。TOML・YAML・SQL・Astro・systemd unit は棚卸しに留める。"
 }

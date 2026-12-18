@@ -5,11 +5,11 @@ resolver = "2"
 # glob にしない（`version_files.rs` が拒み、版の bump が使えなくなる）。
 members = ["crates/develop-tools-core", "crates/develop-release", "crates/develop-adr", "crates/island-docs", "crates/island-secrets", "crates/develop-staged", "crates/island-llm", "crates/ci-change-scope", "crates/develop-tsrs"]
 
-# [workspace.dependencies]・[workspace.lints]・[profile.*] は tools/Cargo.toml と同じ値にする
-# （tools/develop-health/tests/toolchain_contracts.rs が照合する）。tools の build では feature が
+# [workspace.dependencies]（tools でも宣言する物）・[workspace.lints]・[profile.*] は tools/Cargo.toml と
+# 同じ値にする（tools/develop-health/tests/toolchain_contracts.rs が照合する）。tools の build では feature が
 # 統合されるので、食い違っても tools 側では気付けず、公開の build でだけ挙動が変わる。
 [workspace.package]
-version = "0.6.36"
+version = "0.6.37"
 edition = "2024"
 rust-version = "1.85"
 license = "MIT"
@@ -23,6 +23,9 @@ sha2 = "0.11"
 toml = "1"
 # `preserve_order` は必須。`--json` の出力の順序は読む側から見える契約。
 serde_json = { version = "1", features = ["preserve_order"] }
+# run-test-ramdisk が hdiutil・diskutil の XML plist を process 内で読む（plutil の子 process と
+# 一時 file を消す）。`<data>` も読める。
+plist = "1"
 tempfile = "3"
 yaml_serde = "0.10"
 # HTTP は blocking の ureq（tools/Cargo.toml と同じ選定）。

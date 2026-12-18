@@ -36,7 +36,7 @@ pub enum Scope {
     Heavy,
 }
 
-// CI と Shipper の軽量判定には、従来の記録パスを使う。
+// CI の軽量判定には、従来の記録パスを使う。
 fn is_ci_light_path(path: &str) -> bool {
     path == "TODO.md"
         || path == "CHANGELOG.md"
@@ -46,12 +46,10 @@ fn is_ci_light_path(path: &str) -> bool {
 }
 
 pub fn classify_paths(paths: Option<&[String]>) -> Scope {
-    classify_paths_with(paths, is_ci_light_path)
-}
-
-fn classify_paths_with(paths: Option<&[String]>, allowed: impl Fn(&str) -> bool) -> Scope {
     match paths {
-        Some(paths) if !paths.is_empty() && paths.iter().all(|path| allowed(path)) => Scope::Light,
+        Some(paths) if !paths.is_empty() && paths.iter().all(|path| is_ci_light_path(path)) => {
+            Scope::Light
+        }
         _ => Scope::Heavy,
     }
 }
@@ -78,29 +76,6 @@ pub fn decide_push_scope(
 
 fn valid_range(before: &str, head: &str) -> bool {
     valid_sha(before) && valid_sha(head) && before.bytes().any(|byte| byte != b'0')
-}
-
-pub fn decide_shipper_scope(
-    root: &Path,
-    before: &str,
-    head: &str,
-    paths: Option<&[String]>,
-) -> Scope {
-    const DOCS_STANDARD: &str = "docs/develop-docs.md";
-
-    if !valid_range(before, head) {
-        return Scope::Heavy;
-    }
-    let docs_standard_is_tracked = std::cell::OnceCell::new();
-    classify_paths_with(paths, |path| {
-        is_ci_light_path(path)
-            || (path == DOCS_STANDARD
-                && *docs_standard_is_tracked.get_or_init(|| {
-                    git(root, &["ls-tree", head, "--", DOCS_STANDARD]).is_some_and(|entry| {
-                        entry.starts_with(b"100644 blob ") || entry.starts_with(b"100755 blob ")
-                    })
-                }))
-    })
 }
 
 fn git(root: &Path, args: &[&str]) -> Option<Vec<u8>> {

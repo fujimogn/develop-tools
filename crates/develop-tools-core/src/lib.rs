@@ -28,6 +28,7 @@ pub mod public_changelog;
 pub mod release_tag;
 pub mod resident_docs;
 pub mod rust_ci;
+pub mod test_ramdisk;
 /// cargo の JSON から成果物の path を引く。feature `test-support` のときだけ公開する。
 #[cfg(feature = "test-support")]
 pub mod test_support;

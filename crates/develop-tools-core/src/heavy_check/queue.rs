@@ -361,11 +361,11 @@ fn tickets(state: &State) -> Result<Vec<String>, StateError> {
         // readdir uses NULL for both EOF and error; never treat an I/O error
         // as an empty queue (which could admit out of order).
         unsafe {
-            *errno_pointer() = 0;
+            *crate::process::group::errno_location() = 0;
         }
         let entry = unsafe { libc::readdir(dir.0) };
         if entry.is_null() {
-            let errno = unsafe { *errno_pointer() };
+            let errno = unsafe { *crate::process::group::errno_location() };
             if errno != 0 {
                 return Err(error(state, io::Error::from_raw_os_error(errno)));
             }
@@ -383,13 +383,4 @@ fn tickets(state: &State) -> Result<Vec<String>, StateError> {
     }
     names.sort_unstable();
     Ok(names)
-}
-
-#[cfg(target_os = "linux")]
-fn errno_pointer() -> *mut libc::c_int {
-    unsafe { libc::__errno_location() }
-}
-#[cfg(target_os = "macos")]
-fn errno_pointer() -> *mut libc::c_int {
-    unsafe { libc::__error() }
 }

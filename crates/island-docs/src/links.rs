@@ -57,8 +57,24 @@ impl Snapshot {
             .map(|(path, text)| (path.as_str(), text.as_deref().map_err(|e| *e)))
     }
 
-    fn exists(&self, path: &str) -> bool {
+    /// tracked の file か dir か（空の path は repo root）。
+    pub fn exists(&self, path: &str) -> bool {
         path.is_empty() || self.files.contains(path) || self.dirs.contains(path)
+    }
+
+    /// `prefix` で始まる tracked の file か dir があるか（`docs/adr/0008` のような番号の略記）。
+    pub fn has_prefixed(&self, prefix: &str) -> bool {
+        let starts = |set: &BTreeSet<String>| {
+            set.range(prefix.to_owned()..)
+                .next()
+                .is_some_and(|next| next.starts_with(prefix))
+        };
+        starts(&self.files) || starts(&self.dirs)
+    }
+
+    /// tracked の file を持つ dir か。
+    pub fn is_dir(&self, path: &str) -> bool {
+        self.dirs.contains(path)
     }
 }
 

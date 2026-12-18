@@ -258,7 +258,7 @@ fn generated_nextest_requires_exact_setup_and_covers_its_config() {
     let workflow = SAMPLE_REPO
         .replace(
             "      - run: rustup show",
-            &format!("      - uses: {NEXTEST_INSTALL}\n        with:\n          tool: cargo-nextest@0.9.152\n          checksum: true\n          fallback: none\n      - run: rustup show"),
+            &format!("      - uses: {NEXTEST_INSTALL}\n        with:\n          tool: cargo-nextest@0.9.154\n          checksum: true\n          fallback: none\n      - run: rustup show"),
         )
         .replace(
             "cargo test --workspace --locked --lib --bins",

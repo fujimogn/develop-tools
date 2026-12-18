@@ -1,4 +1,4 @@
-# <!-- BEGIN develop-tools:ci-develop:standard v1 sha256=8795add26ba48fb1fac15befda4e53195ea30be086aa2387efc6ce2ca6968cb5 -->
+# <!-- BEGIN develop-tools:ci-develop:standard v1 sha256=d685bf9314d9836b95596ac537ac50927ab3ee3f69e12ee1979890effc8fe000 -->
 name: CI (develop)
 
 # develop の push と PR で走らせる軽い CI の標準の区画。develop-sync が .config/develop-tools.json の ci 宣言から作る。
@@ -29,7 +29,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
           ref: ${{ github.sha }}
-      - uses: raven-actions/actionlint@3d39aea434753780c3b3d4a1a31c854b4dbf49d7 # v2.2.0
+      - uses: raven-actions/actionlint@b2c081142d48083ced1b35912160cab58b91b816 # v2.3.0
       - name: gitleaks
         env:
           GITHUB_TOKEN: ${{ github.token }}

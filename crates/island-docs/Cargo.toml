@@ -3,7 +3,7 @@ name = "island-docs"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-description = "共通の docs 検査 (link / anchor / 容量上限 / 入口・索引 / ADR / OpenSpec / TODO・CHANGELOG / 絵文字 / 退役語)。定数は共通の定数表から読む"
+description = "共通の docs 検査 (link / anchor / 容量上限 / 入口・索引 / ADR / OpenSpec / TODO・CHANGELOG / 絵文字 / 退役語 / 本文の path)。定数は共通の定数表から読む"
 license.workspace = true
 publish = false
 
@@ -20,6 +20,7 @@ develop-core = { package = "develop-tools-core", path = "../develop-tools-core" 
 regex = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+toml = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

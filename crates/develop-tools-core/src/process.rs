@@ -1,6 +1,10 @@
 //! 子の失敗の組み立て。exit・signal と理由の token はここだけが作る。
 //!
 //! `develop-core` は同じ名前を再公開する。呼び出し側の path は変えない。
+//! process group の停止と signal の記録は子 module の `group` と `signal`。
+
+pub mod group;
+pub mod signal;
 
 use std::process::{ExitStatus, Output};
 

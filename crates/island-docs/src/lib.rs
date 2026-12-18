@@ -10,7 +10,7 @@
 //! - [`git`] — index と commit tree からの読み取り
 //! - [`check`] — `--tracked` / `--staged` / `--range` の組み立て
 //! - [`rules`] — link と容量上限の外にある検査項目の結果の形。項目は [`docs`]（入口・配置・H1・
-//!   索引）、[`adr`]、[`openspec`]、[`records`]（TODO / CHANGELOG）、[`emoji`]、[`retired`]（退役語）
+//!   索引）、[`adr`]、[`openspec`]、[`records`]（TODO / CHANGELOG）、[`emoji`]、[`retired`]（退役語）、[`path_refs`]（本文の path の実在）
 
 pub mod adr;
 pub mod check;
@@ -22,6 +22,7 @@ pub mod git;
 pub mod links;
 pub mod markdown;
 pub mod openspec;
+pub mod path_refs;
 pub mod records;
 pub mod retired;
 pub mod rules;

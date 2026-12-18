@@ -479,6 +479,53 @@ impl Repo {
         parse_batch(&raw, oids)
     }
 
+    /// `paths` のうち `.gitignore` などで ignore される path。1 回の `git check-ignore --stdin` で読む。
+    pub fn ignored(&self, paths: &BTreeSet<String>) -> Result<BTreeSet<String>, String> {
+        if paths.is_empty() {
+            return Ok(BTreeSet::new());
+        }
+        let mut child = self
+            .git()
+            .args(["check-ignore", "--stdin", "-z"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|error| format!("git check-ignore を起動できません: {error}"))?;
+        let input: Vec<u8> = paths
+            .iter()
+            .flat_map(|path| path.bytes().chain([0]))
+            .collect();
+        let mut stdin = child.stdin.take().expect("piped stdin");
+        let writer = std::thread::spawn(move || stdin.write_all(&input));
+        let mut raw = Vec::new();
+        child
+            .stdout
+            .take()
+            .expect("piped stdout")
+            .read_to_end(&mut raw)
+            .map_err(|error| format!("git check-ignore の出力を読めません: {error}"))?;
+        let status = child
+            .wait()
+            .map_err(|error| format!("git check-ignore が終わりません: {error}"))?;
+        writer
+            .join()
+            .expect("writer thread")
+            .map_err(|error| format!("git check-ignore へ書けません: {error}"))?;
+        // exit 1 は「どれも ignore されない」。
+        if !status.success() && status.code() != Some(1) {
+            return Err(format!(
+                "git check-ignore が失敗しました; {}",
+                develop_core::process::ChildFailure::from_status(status, None)
+            ));
+        }
+        Ok(raw
+            .split(|b| *b == 0)
+            .filter(|p| !p.is_empty())
+            .map(|p| String::from_utf8_lossy(p).into_owned())
+            .collect())
+    }
+
     /// staged で変わった path（追加・変更・削除。rename は削除と追加の 2 つに分ける）。
     pub fn staged_changes(&self) -> Result<BTreeSet<String>, String> {
         let raw = output_bytes(self.git().args([

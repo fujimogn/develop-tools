@@ -20,6 +20,8 @@ pub enum Rule {
     Changelog,
     Emoji,
     RetiredTerm,
+    /// 本文の path と `bin/` のコマンドの実在（[`crate::path_refs`]）。
+    PathReference,
 }
 
 impl Rule {
@@ -37,6 +39,7 @@ impl Rule {
             Self::Changelog => "changelog",
             Self::Emoji => "emoji",
             Self::RetiredTerm => "retired-term",
+            Self::PathReference => "path",
         }
     }
 }

@@ -18,7 +18,7 @@ use crate::git::{Entry, Repo};
 use crate::links::{self, BrokenLink, Snapshot};
 use crate::records::FindingKind;
 use crate::rules::{Profile, Rule, RuleFinding};
-use crate::{adr, docs, emoji, openspec, records, retired};
+use crate::{adr, docs, emoji, openspec, path_refs, records, retired};
 
 /// 見る範囲。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,6 +50,9 @@ pub struct Input {
     pub data: BTreeMap<String, Vec<u8>>,
     /// `--staged` / `--range` のときの変わった path。`None` は全体。
     pub changed: Option<BTreeSet<String>>,
+    /// 本文の path の照合結果（git が ignore する path を外した後）。`None` は [`path_refs`] がその場で
+    /// 照合する（git の無い入力）。
+    pub path_references: Option<Vec<path_refs::PathReference>>,
 }
 
 /// 見つかった問題 1 件。
@@ -208,6 +211,7 @@ pub fn run(repo: &Repo, mut mode: Mode) -> Result<Outcome, String> {
             || is_package_path(&entry.path)
             || limit_paths.contains(entry.path.as_str())
             || entry.path == RETIRED_REGISTRY_PATH
+            || path_refs::is_cargo_manifest(&entry.path)
             || manifest == Some(entry.path.as_str());
         if wanted && entry.is_regular_file() {
             to_read.push(entry);
@@ -238,7 +242,9 @@ pub fn run(repo: &Repo, mut mode: Mode) -> Result<Outcome, String> {
             input.snapshot.add_markdown(&entry.path, bytes);
         } else {
             input.snapshot.add_path(&entry.path);
-            if entry.path == RETIRED_REGISTRY_PATH || is_package_path(&entry.path) {
+            if path_refs::is_cargo_manifest(&entry.path) {
+                input.data.insert(entry.path.clone(), bytes);
+            } else if entry.path == RETIRED_REGISTRY_PATH || is_package_path(&entry.path) {
                 if is_package_path(&entry.path) {
                     serde_json::from_slice::<serde_json::Value>(&bytes).map_err(|error| {
                         format!("{}: package.json が不正です: {error}", entry.path)
@@ -270,6 +276,24 @@ pub fn run(repo: &Repo, mut mode: Mode) -> Result<Outcome, String> {
                 .map(|prefix| (prefix.to_owned(), Err(problem.clone())))
                 .collect(),
         };
+    }
+    // 報告しない参照（--staged / --range で変わっていない path だけに関わる物）は ignore を問い合わせない。
+    // 問い合わせは git を 1 回起動するので、変わった文書に欠落が無い commit では起動しない。
+    // 規則の組が照合しない repo（public-independent）では走らせない。
+    if input.profile.includes(Rule::PathReference) {
+        let mut found = path_refs::scan(&input);
+        if let Some(changed) = &input.changed {
+            found.retain(|reference| {
+                let finding = &reference.finding;
+                touches(changed, &finding.path)
+                    || finding.related.iter().any(|p| touches(changed, p))
+            });
+        }
+        // git が判定できない path（symlink の先など）があっても検査全体は止めず、warning に留める。
+        let ignored = repo.ignored(&path_refs::ignore_queries(&found)).ok();
+        input.path_references = Some(path_refs::without_ignored(found, ignored.as_ref()));
+    } else {
+        input.path_references = Some(Vec::new());
     }
     let record_layout_kind = if mode == Mode::Staged {
         FindingKind::Warning
@@ -350,6 +374,22 @@ fn evaluate_with_record_layout_kind(input: &Input, record_layout_kind: FindingKi
     let before_records: [fn(&Input) -> Vec<RuleFinding>; 3] =
         [docs::check, adr::check, openspec::check];
     let after_records: [fn(&Input) -> Vec<RuleFinding>; 2] = [emoji::check, retired::check];
+    // 本文の path は、この差分が消した・動かした path を指すときだけ error にする。それ以外（前からの
+    // 欠落、他 repo の path の書き方、--tracked）は warning にして、版を上げた子 repo を止めない。
+    // 撤去・否定を説明する行と、ignore を判定できなかった参照も warning。
+    let path_kind = |reference: &path_refs::PathReference| match &input.changed {
+        Some(changed)
+            if reference.may_fail
+                && reference
+                    .finding
+                    .related
+                    .iter()
+                    .any(|path| touches(changed, path)) =>
+        {
+            FindingKind::Error
+        }
+        _ => FindingKind::Warning,
+    };
     let diagnostics = before_records
         .into_iter()
         .flat_map(|rule| rule(input))
@@ -360,6 +400,16 @@ fn evaluate_with_record_layout_kind(input: &Input, record_layout_kind: FindingKi
                 .into_iter()
                 .flat_map(|rule| rule(input))
                 .map(as_error),
+        )
+        .chain(
+            path_refs::check(input)
+                .into_iter()
+                .map(|reference| (path_kind(&reference), reference.finding)),
+        )
+        .chain(
+            openspec::archive_candidates(input)
+                .into_iter()
+                .map(|finding| (FindingKind::Warning, finding)),
         );
     for (kind, finding) in diagnostics {
         let relevant = touched(&finding.path) || finding.related.iter().any(|p| touched(p));
@@ -504,8 +554,11 @@ fn command_word(word: &str) -> &str {
         .trim_end_matches(['`', '\'', '"', '）', ')', '.', ',', ';', '。'])
 }
 
-fn external_repo_context(prefix: &str) -> bool {
-    prefix.contains("子 repo") || prefix.contains("他 repo") || prefix.contains("配布する")
+/// 行のその位置より前に、他の repo の話だと明示する語があるか。
+pub(crate) fn external_repo_context(prefix: &str) -> bool {
+    ["子 repo", "子repo", "他 repo", "他repo", "配布する"]
+        .iter()
+        .any(|word| prefix.contains(word))
 }
 
 fn source_workspace(source: &str, packages: &BTreeMap<&str, BTreeSet<String>>) -> Option<String> {
@@ -800,6 +853,52 @@ mod tests {
         assert!(rules(&["docs/README.md"]).is_empty());
         assert_eq!(rules(&["TODO.md"]), ["todo:TODO.md"]);
         assert!(rules(&["src/main.rs"]).is_empty());
+    }
+
+    /// 本文の path は、差分が消した path を指すときだけ error。前からの欠落と --tracked は warning。
+    #[test]
+    fn path_references_fail_only_when_the_change_removed_the_target() {
+        let files = [(
+            "docs/a.md",
+            "`docs/removed.md` と `docs/never.md`\n`docs/removed.md` は撤去した。\n",
+        )];
+        let labelled = |outcome: &Outcome| {
+            let pick = |list: &[Finding]| -> Vec<String> {
+                list.iter()
+                    .filter_map(|finding| match finding {
+                        Finding::Rule(rule) if rule.rule == Rule::PathReference => {
+                            Some(rule.message.rsplit(' ').next().unwrap().to_owned())
+                        }
+                        _ => None,
+                    })
+                    .collect()
+            };
+            (pick(&outcome.findings), pick(&outcome.warnings))
+        };
+        // docs/removed.md を消した commit（a.md は触っていない）: 消した側の参照だけ error。
+        let staged = evaluate(&input(&files, Some(&["docs/removed.md"])));
+        // 撤去を説明する 2 行目は warning に留める。
+        assert_eq!(
+            labelled(&staged),
+            (
+                vec!["docs/removed.md".to_owned()],
+                vec!["docs/removed.md".to_owned()]
+            )
+        );
+        // a.md を書き換えた commit: 前からの欠落は warning。
+        let touched = evaluate(&input(&files, Some(&["docs/a.md"])));
+        assert_eq!(
+            labelled(&touched),
+            (
+                Vec::new(),
+                vec![
+                    "docs/removed.md".to_owned(),
+                    "docs/never.md".to_owned(),
+                    "docs/removed.md".to_owned()
+                ]
+            )
+        );
+        assert_eq!(labelled(&evaluate(&input(&files, None))).1.len(), 3);
     }
 
     /// 写した参照文書の link は見ないが、写しを指す link は見る。

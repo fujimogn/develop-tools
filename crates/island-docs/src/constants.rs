@@ -101,6 +101,11 @@ pub fn is_nonresident_record_path(path: &str) -> bool {
         .any(|dir| scopes().index_record_dirs.contains(&dir))
 }
 
+/// 索引を免除する記録 directory の名前か（scope 表の `indexRecordDirs`）。
+pub fn is_record_dir_name(name: &str) -> bool {
+    scopes().index_record_dirs.contains(&name)
+}
+
 /// docs 直下に置ける dir の 1 行。共通の配置を定めていないため、行のある repo だけを検査する。
 #[derive(Debug, Clone, Copy)]
 pub struct DocsLayout {
@@ -772,6 +777,11 @@ pub const EMOJI_RANGES: &[(char, char)] = &[
 pub const RETIRED_REGISTRY_PATH: &str = "docs/agents/retired-identifiers.json";
 /// 行にこの注記（理由付き）があれば、その行の退役語を許す。
 pub const RETIRED_SUPPRESSION_PREFIX: &str = "<!-- retired-ok:";
+/// 本文の path を照合しない dir の名前（どの深さでも）。scope 表の `indexRecordDirs` と合わせて使う。
+/// ADR と確定前の設計は当時の判断・これから作る path を書き、fixture は試験の入力なので照合しない。
+pub const PATH_REFERENCE_SKIPPED_DIRS: &[&str] = &["adr", "design", "fixtures", "testdata"];
+/// 行にこの注記（理由付き）があれば、その行の path の実在を照合しない（[`crate::path_refs`]）。
+pub const PATH_SUPPRESSION_PREFIX: &str = "<!-- path-ok:";
 
 /// 退役語を検査しない、当時の記録の prefix（path そのものも prefix として数える）。
 pub const RETIRED_HISTORICAL: &[SourceExclusion] = &[

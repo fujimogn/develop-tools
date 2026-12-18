@@ -3,6 +3,7 @@
 //! killing this supervisor alone cannot release a live descendant's lock.
 use super::Clock;
 use super::queue::RETRY_INTERVAL;
+use crate::process::{group, signal};
 use std::io::{self, Read, Write};
 #[cfg(target_os = "linux")]
 use std::os::fd::{AsFd, BorrowedFd};
@@ -10,7 +11,6 @@ use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command};
-use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::{Duration, Instant};
 
 const SPAWN_ATTEMPTS: usize = 20;
@@ -269,16 +269,11 @@ impl SlotReceiver {
 }
 
 pub const SIGNAL_GRACE: Duration = Duration::from_secs(5);
-static SIGNAL: AtomicI32 = AtomicI32::new(0);
-extern "C" fn record_signal(signal: libc::c_int) {
-    // Keep the first cancellation's deadline; repeated signals cannot extend it.
-    let _ = SIGNAL.compare_exchange(0, signal, Ordering::Relaxed, Ordering::Relaxed);
-}
-
 /// Install only in a dedicated, single-threaded outer supervisor before spawn.
 /// The returned guard restores signal dispositions and Linux adoption policy.
 pub struct Supervision {
     previous: Vec<(i32, libc::sigaction)>,
+    recorders: Option<signal::Previous>,
     #[cfg(target_os = "linux")]
     previous_subreaper: i32,
 }
@@ -286,6 +281,7 @@ impl Supervision {
     pub fn install() -> io::Result<Self> {
         let mut this = Self {
             previous: Vec::new(),
+            recorders: None,
             #[cfg(target_os = "linux")]
             previous_subreaper: 0,
         };
@@ -303,24 +299,30 @@ impl Supervision {
                 return Err(io::Error::last_os_error());
             }
         }
-        SIGNAL.store(0, Ordering::Relaxed);
-        for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
-            let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
-            action.sa_sigaction = record_signal as *const () as usize;
-            unsafe {
-                libc::sigemptyset(&mut action.sa_mask);
-            }
-            let mut previous = unsafe { std::mem::zeroed() };
-            if unsafe { libc::sigaction(signal, &action, &mut previous) } != 0 {
-                return Err(io::Error::last_os_error());
-            }
-            this.previous.push((signal, previous));
+        this.recorders = Some(signal::install(&[
+            libc::SIGINT,
+            libc::SIGTERM,
+            libc::SIGHUP,
+        ])?);
+        // The worker must stay waitable until Family explicitly reaps it.
+        let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
+        action.sa_sigaction = libc::SIG_DFL;
+        unsafe {
+            libc::sigemptyset(&mut action.sa_mask);
         }
+        let mut previous = unsafe { std::mem::zeroed() };
+        if unsafe { libc::sigaction(libc::SIGCHLD, &action, &mut previous) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        this.previous.push((libc::SIGCHLD, previous));
         Ok(this)
     }
 }
 impl Drop for Supervision {
     fn drop(&mut self) {
+        if let Some(recorders) = &self.recorders {
+            recorders.restore();
+        }
         for (signal, previous) in &self.previous {
             unsafe {
                 libc::sigaction(*signal, previous, std::ptr::null_mut());
@@ -460,7 +462,7 @@ pub struct UnconfirmedStop {
 }
 
 pub struct Family {
-    worker: Child,
+    worker: Option<Child>,
     group: i32,
     worker_exit: Option<i32>,
     worker_signal: Option<i32>,
@@ -473,9 +475,17 @@ pub struct Family {
 }
 impl Family {
     /// The outer supervisor must create the worker with process_group(0).
-    /// Group membership is checked before taking supervision ownership.
+    /// The caller must give Family exclusive wait ownership of a waitable child.
     pub fn new(mut worker: Child, receiver: SlotReceiver) -> io::Result<Self> {
+        let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
+        if unsafe { libc::sigaction(libc::SIGCHLD, std::ptr::null(), &mut action) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if action.sa_sigaction != libc::SIG_DFL || action.sa_flags & libc::SA_NOCLDWAIT != 0 {
+            return Err(io::Error::other("SIGCHLD must leave the worker waitable"));
+        }
         let group = worker.id() as i32;
+        group::exited_unreaped(worker.id())?;
         if unsafe { libc::getpgid(group) } != group {
             let _ = worker.kill();
             let _ = worker.wait();
@@ -484,7 +494,7 @@ impl Family {
             ));
         }
         Ok(Self {
-            worker,
+            worker: Some(worker),
             group,
             worker_exit: None,
             worker_signal: None,
@@ -545,57 +555,61 @@ impl Family {
         self.worker_exit
     }
     pub fn signal(&mut self, signal: i32, clock: &dyn Clock) -> io::Result<()> {
-        if self.stopping.is_none() {
+        if self.stopping.is_none() && self.worker.is_some() {
             self.stopping = Some((signal, clock.now()));
-            send(self.group, signal)?;
+            self.signal_owned_group(signal)?;
             self.killed = signal == libc::SIGKILL;
         }
         Ok(())
     }
-    /// Linux subreapers also adopt descendants that left the worker group;
-    /// reap those throughout supervision without extending the slot lifetime.
-    /// On macOS init reaps orphans, so only the worker group is ours to reap.
-    /// Group disappearance is still required before releasing the slot.
+
+    fn signal_owned_group(&self, signal: i32) -> io::Result<()> {
+        if let Some(worker) = &self.worker {
+            // Family is the only waiter and the process cannot be auto-reaped.
+            // Even an exited worker still reserves the numeric group ID here.
+            group::exited_unreaped(worker.id())?;
+            group::send(self.group, signal)?;
+        }
+        Ok(())
+    }
+
     fn stopped(&mut self) -> io::Result<bool> {
         if self.slot.is_none() {
             self.slot = self.receiver.receive()?;
         }
-        loop {
-            let mut status = 0;
-            #[cfg(target_os = "linux")]
-            let target = -1;
-            #[cfg(not(target_os = "linux"))]
-            let target = -self.group;
-            let pid = unsafe { libc::waitpid(target, &mut status, libc::WNOHANG) };
-            if pid > 0 {
-                if pid == self.worker.id() as i32 {
-                    self.worker_signal = libc::WIFSIGNALED(status).then(|| libc::WTERMSIG(status));
-                    self.worker_exit = Some(if libc::WIFSIGNALED(status) {
-                        128 + libc::WTERMSIG(status)
-                    } else {
-                        libc::WEXITSTATUS(status)
-                    });
-                }
-                continue;
+        #[cfg(target_os = "linux")]
+        reap_adopted_children(self.group)?;
+        if let Some(worker) = &self.worker {
+            if self.worker_exit.is_none() {
+                let Some(status) = group::exited_unreaped(worker.id())? else {
+                    return Ok(false);
+                };
+                let code = unsafe { status.si_status() };
+                self.worker_signal = (status.si_code != libc::CLD_EXITED).then_some(code);
+                self.worker_exit = Some(self.worker_signal.map_or(code, |signal| 128 + signal));
             }
-            if pid < 0 {
-                let error = io::Error::last_os_error();
-                if error.kind() == io::ErrorKind::Interrupted {
-                    continue;
-                }
-                if error.raw_os_error() != Some(libc::ECHILD) {
-                    return Err(error);
-                }
+            // A member that was being forked can join after the first
+            // SIGKILL. The worker is still unreaped, so the PGID is ours.
+            let survivors = if self.killed {
+                group::kill_survivors(self.group, adopt)?
+            } else {
+                group::other_members(self.group, adopt)?
+            };
+            if survivors {
+                return Ok(false);
             }
-            break;
+
+            // Revoke the signal capability before giving up the number.
+            self.worker.take().expect("owned worker").wait()?;
         }
-        if group_stopped(self.group)? {
+        if group::stopped(self.group)? {
             self.slot.take();
             Ok(true)
         } else {
             Ok(false)
         }
     }
+
     /// An absolute confirmation budget never resets on progress/heartbeat.
     /// Failure preserves this handle and the caller's state for later recovery.
     pub fn confirm_stopped(
@@ -637,13 +651,13 @@ impl Family {
     pub fn wait(&mut self, clock: &dyn Clock, stop_budget: Duration) -> io::Result<i32> {
         let mut stop_started = None;
         loop {
-            let signal = SIGNAL.swap(0, Ordering::Relaxed);
-            if signal != 0 {
+            // Repeats are no-ops: signal() keeps the first cancellation.
+            if let Some(signal) = signal::received() {
                 self.signal(signal, clock)?;
             }
             if let Some((_, start)) = self.stopping {
                 if !self.killed && clock.now().saturating_sub(start) >= SIGNAL_GRACE {
-                    send(self.group, libc::SIGKILL)?;
+                    self.signal_owned_group(libc::SIGKILL)?;
                     self.killed = true;
                 }
             }
@@ -656,7 +670,7 @@ impl Family {
                     .unwrap_or(1));
             }
             // Keyboard signals target the foreground worker group, not this
-            // group-external supervisor. A reaped worker's signal is therefore
+            // group-external supervisor. An observed worker signal is therefore
             // a cancellation request too; ordinary exit 128+N is not.
             if self.stopping.is_none() {
                 if let Some(signal) = self
@@ -690,32 +704,35 @@ impl Family {
         }
     }
 }
-fn group_stopped(group: i32) -> io::Result<bool> {
-    if unsafe { libc::kill(-group, 0) } == 0 {
-        return Ok(false);
+#[cfg(target_os = "linux")]
+fn reap_linux_child(pid: i32) -> io::Result<bool> {
+    let reaped = unsafe { libc::waitpid(pid, std::ptr::null_mut(), libc::WNOHANG) };
+    if reaped == -1 {
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted && error.raw_os_error() != Some(libc::ECHILD)
+        {
+            return Err(error);
+        }
     }
-    let error = io::Error::last_os_error();
-    match error.raw_os_error() {
-        Some(libc::ESRCH) => Ok(true),
-        // Darwin killpg1 skips SZOMB members and can return EPERM while
-        // init is still reaping the group. This is pending, never stopped.
-        #[cfg(target_os = "macos")]
-        Some(libc::EPERM) => Ok(false),
-        _ => Err(error),
-    }
+    Ok(reaped > 0)
 }
-fn send(group: i32, signal: i32) -> io::Result<()> {
-    if unsafe { libc::kill(-group, signal) } == 0 {
-        return Ok(());
-    }
-    let error = io::Error::last_os_error();
-    match error.raw_os_error() {
-        Some(libc::ESRCH) => Ok(()),
-        // A zombie-only Darwin group is not signalable. Keep the original
-        // cancellation and its deadline; only group_stopped may release it.
-        #[cfg(target_os = "macos")]
-        Some(libc::EPERM) => Ok(()),
-        _ => Err(error),
+
+#[cfg(target_os = "linux")]
+fn reap_adopted_children(leader: i32) -> io::Result<()> {
+    loop {
+        let status = match group::any_exited_unreaped() {
+            Ok(Some(status)) => status,
+            Ok(None) => return Ok(()),
+            Err(error) if error.raw_os_error() == Some(libc::ECHILD) => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        let pid = unsafe { status.si_pid() };
+        if pid == leader {
+            // P_ALL can keep reporting the retained leader first. The group
+            // scan reaps other children by PID while that leader is waitable.
+            return Ok(());
+        }
+        reap_linux_child(pid)?;
     }
 }
 
@@ -727,6 +744,16 @@ fn handshake_frame(supervisor: i32, group: i32) -> [u8; 16] {
     frame[8..12].copy_from_slice(&supervisor.to_be_bytes());
     frame[12..].copy_from_slice(&group.to_be_bytes());
     frame
+}
+/// An orphan can be adopted by another thread of our process. waitpid covers
+/// all our threads and cannot reap a process outside our children.
+#[cfg(target_os = "linux")]
+fn adopt(pid: i32) -> io::Result<bool> {
+    reap_linux_child(pid)
+}
+#[cfg(target_os = "macos")]
+fn adopt(_: i32) -> io::Result<bool> {
+    Ok(false)
 }
 fn handshake_error() -> io::Error {
     io::Error::other("supervisor handshake failed")
@@ -778,6 +805,117 @@ fn peer_pid(socket: &UnixStream) -> io::Result<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use crate::process::group::observer;
+    use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn a_finished_family_cannot_signal_its_old_group() {
+        let (receiver, _sender) = slot_channel().unwrap();
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "exit 0"]).process_group(0);
+        let child = spawn(&mut command).unwrap();
+        let mut family = Family::new(child, receiver).unwrap();
+        let clock = super::super::MonotonicClock::default();
+        family
+            .confirm_stopped(&clock, Duration::from_secs(3))
+            .unwrap();
+
+        // Model reuse after the worker and group have been released. Never
+        // issue a real signal to that now-unowned number.
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let observed = Arc::clone(&sent);
+        let observing = observer::install(move |group, signal| {
+            observed.lock().unwrap().push((group, signal));
+            true
+        });
+        family.signal(libc::SIGTERM, &clock).unwrap();
+        family.signal_owned_group(libc::SIGKILL).unwrap();
+        drop(observing);
+        let sent = sent.lock().unwrap();
+        assert!(
+            sent.is_empty(),
+            "attempted to signal a retired group: {sent:?}"
+        );
+    }
+
+    #[test]
+    fn exited_worker_stays_unreaped_while_its_group_has_members() {
+        let _supervision = Supervision::install().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let (receiver, _sender) = slot_channel().unwrap();
+        let mut command = Command::new("/bin/sh");
+        command
+            .args([
+                "-c",
+                r#"/bin/sh -c 'left=200; while test ! -e done && test "$left" -gt 0; do left=$((left - 1)); /bin/sleep 0.02; done' & exit 0"#,
+            ])
+            .current_dir(root.path())
+            .process_group(0);
+        let child = spawn(&mut command).unwrap();
+        let pid = child.id();
+        let mut family = Family::new(child, receiver).unwrap();
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        assert_eq!(
+            unsafe { libc::waitid(libc::P_PID, pid, &mut info, libc::WEXITED | libc::WNOWAIT) },
+            0
+        );
+        let stopped = family.stopped().unwrap();
+        let still_unreaped = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                pid,
+                &mut info,
+                libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+            )
+        };
+        std::fs::write(root.path().join("done"), b"").unwrap();
+        family
+            .confirm_stopped(
+                &super::super::MonotonicClock::default(),
+                Duration::from_secs(3),
+            )
+            .unwrap();
+
+        assert!(!stopped);
+        assert_eq!(
+            still_unreaped, 0,
+            "leader was reaped while the group still needed supervision"
+        );
+    }
+
+    #[test]
+    fn killed_family_kills_a_member_that_joined_after_the_first_kill() {
+        let (receiver, _sender) = slot_channel().unwrap();
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "exec /bin/sleep 30"]).process_group(0);
+        let child = spawn(&mut command).unwrap();
+        let mut family = Family::new(child, receiver).unwrap();
+        let late = Arc::new(Mutex::new(None));
+        let joined = Arc::clone(&late);
+        // Model a member that a dying process was forking: it enters the
+        // group just after the first SIGKILL was delivered.
+        let observing = observer::install(move |group, signal| {
+            let mut joined = joined.lock().unwrap();
+            if signal != libc::SIGKILL || joined.is_some() {
+                return false;
+            }
+            assert_eq!(unsafe { libc::kill(-group, libc::SIGKILL) }, 0);
+            *joined = Some(observer::join_late(group));
+            true
+        });
+        let clock = super::super::MonotonicClock::default();
+        family.signal(libc::SIGKILL, &clock).unwrap();
+        let result = family.wait(&clock, Duration::from_secs(2));
+        drop(observing);
+        let late = late.lock().unwrap().expect("late member joined");
+        let survived = unsafe { libc::kill(late, 0) } == 0;
+        if survived {
+            unsafe { libc::kill(late, libc::SIGKILL) };
+        }
+        assert_eq!(result.unwrap(), 128 + libc::SIGKILL);
+        assert!(!survived, "late member escaped the stop");
+    }
 
     #[test]
     fn sender_handshake_cleanup_accepts_closed_supervisor() {
@@ -857,15 +995,15 @@ mod tests {
                 libc::WEXITED | libc::WNOWAIT,
             )
         };
-        let pending = group_stopped(group);
-        let term = send(group, libc::SIGTERM);
-        let kill = send(group, libc::SIGKILL);
+        let pending = group::stopped(group);
+        let term = group::send(group, libc::SIGTERM);
+        let kill = group::send(group, libc::SIGKILL);
         // Reap before asserting so a RED run cannot leave a fixture zombie.
         child.wait().unwrap();
         assert_eq!(observed, 0);
         assert!(!pending.unwrap(), "unreaped group released early");
         assert!(term.is_ok(), "zombie TERM must remain pending: {term:?}");
         assert!(kill.is_ok(), "zombie KILL must remain pending: {kill:?}");
-        assert!(group_stopped(group).unwrap());
+        assert!(group::stopped(group).unwrap());
     }
 }

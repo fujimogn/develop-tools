@@ -39,9 +39,10 @@ COPYFILE_DISABLE=1 tar -czf "$artifact_fixture/artifact.tar.gz" -C "$artifact_fi
 listing=$(tar -tzf "$artifact_fixture/artifact.tar.gz" | sort)
 test "$listing" = "$(jq -r '.binaries[]' "$root/config/release-binaries.json" | sort)"
 printf '%s\n' "$listing" | awk '$0 == "run-heavy-check" { found = 1 } END { exit !found }' > /dev/null
+printf '%s\n' "$listing" | awk '$0 == "run-test-ramdisk" { count++ } END { exit count != 1 }' > /dev/null
 printf '%s\n' "$listing" | awk '$0 == "ci-change-scope" { count++ } END { exit count != 1 }' > /dev/null
 printf '%s\n' "$listing" | awk '$0 == "check-tsrs" { count++ } END { exit count != 1 }' > /dev/null
 if printf '%s\n' "$listing" | awk '$0 == "heavy-check-harness" { found = 1 } END { exit !found }' > /dev/null; then
   exit 1
 fi
-printf 'ok: public archive includes check-tsrs, ci-change-scope, develop-tools and run-heavy-check, excludes the example harness\n'
+printf 'ok: public archive includes check-tsrs, ci-change-scope, develop-tools, run-heavy-check and run-test-ramdisk, excludes the example harness\n'

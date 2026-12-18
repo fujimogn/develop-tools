@@ -3098,3 +3098,74 @@ fn tracked_git_log_release_preserves_existing_stamped_history() {
     let out = run(dir.path(), &["--tracked"]);
     assert!(out.status.success(), "{}", stderr(&out));
 }
+
+/// 本文の path: git が ignore する path は見ず、前からの欠落は warning、commit が消した path を
+/// 指す参照だけを error にする（--staged と --range）。
+#[test]
+fn path_references_warn_on_old_gaps_and_fail_on_removed_targets() {
+    let dir = island_repo(None);
+    let root = dir.path();
+    write(root, ".gitignore", "target/\n");
+    write(root, "docs/kept.md", "# kept\n");
+    write(root, "docs/old.md", "# old\n");
+    write(
+        root,
+        "docs/README.md",
+        "# docs\n\n[ADR](adr/README.md) · [kept](kept.md)\n",
+    );
+    write(
+        root,
+        "README.md",
+        "# 入口\n\n`docs/kept.md` `docs/old.md` `target/debug/tool` `docs/never.md`\n",
+    );
+    git(root, &["add", "."]);
+    git(root, &["commit", "-qm", "base"]);
+    let base = head(root);
+
+    let tracked = run(root, &["--tracked"]);
+    let err = stderr(&tracked);
+    assert_eq!(tracked.status.code(), Some(0), "{err}");
+    let warnings: Vec<_> = err.lines().filter(|line| line.contains("[path]")).collect();
+    assert_eq!(warnings.len(), 1, "{err}");
+    assert!(warnings[0].contains("warning: README.md:3:"), "{err}");
+    assert!(warnings[0].ends_with("-> docs/never.md"), "{err}");
+
+    git(root, &["rm", "-q", "docs/old.md"]);
+    let staged = run(root, &["--staged"]);
+    let err = stderr(&staged);
+    assert_eq!(staged.status.code(), Some(1), "{err}");
+    assert!(
+        err.lines()
+            .any(|line| !line.contains("warning:") && line.ends_with("-> docs/old.md")),
+        "{err}"
+    );
+    assert!(!err.contains("docs/never.md"), "{err}");
+
+    git(root, &["commit", "-qm", "remove"]);
+    let range = run(root, &["--range", &base, &head(root)]);
+    assert_eq!(range.status.code(), Some(1), "{}", stderr(&range));
+    assert!(
+        stderr(&range).contains("-> docs/old.md"),
+        "{}",
+        stderr(&range)
+    );
+}
+
+/// git check-ignore が判定できない path（tracked の symlink の先）でも検査全体は止めず、warning に留める。
+#[cfg(unix)]
+#[test]
+fn path_references_beyond_a_symlink_do_not_stop_the_check() {
+    let dir = island_repo(None);
+    let root = dir.path();
+    write(root, "real/kept.md", "# kept\n");
+    std::os::unix::fs::symlink("../real", root.join("docs/link")).expect("symlink");
+    write(root, "README.md", "# 入口\n\n`docs/link/missing.md`\n");
+    git(root, &["add", "."]);
+    let out = run(root, &["--tracked"]);
+    let err = stderr(&out);
+    assert_eq!(out.status.code(), Some(0), "{err}");
+    assert!(
+        err.contains("warning: README.md:3:") && err.contains("-> docs/link/missing.md"),
+        "{err}"
+    );
+}

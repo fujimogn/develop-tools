@@ -13,8 +13,8 @@ pub const CARGO_NEXTEST: &str = "cargo nextest run --workspace --locked --lib --
 pub const RUST_CACHE: &str =
     "Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3";
 pub const NEXTEST_INSTALL: &str =
-    "taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1";
-const NEXTEST_VERSION: &str = "0.9.152";
+    "taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3";
+pub const NEXTEST_VERSION: &str = "0.9.154";
 const TOOLCHAIN_CACHE: &str = "55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0";
 
 /// Update SHA-pinned nextest installer steps without changing any other bytes.

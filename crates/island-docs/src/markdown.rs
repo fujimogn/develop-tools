@@ -17,30 +17,49 @@ use regex::Regex;
 /// 後ろは空白だけ。backtick の fence は info string に backtick を含められない。閉じない fence は
 /// 文書の終わりまで続く。
 pub fn fence_mask(lines: &[&str]) -> Vec<bool> {
-    let mut mask = Vec::with_capacity(lines.len());
-    let mut open: Option<(char, usize)> = None;
+    fence_lines(lines)
+        .into_iter()
+        .map(|line| line != FenceLine::Outside)
+        .collect()
+}
+
+/// 行と fence の関係（[`fence_mask`] と同じ判定）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FenceLine<'a> {
+    Outside,
+    /// 開き・閉じの行。
+    Marker,
+    /// fence の中の行と、その fence の info string の最初の語（無ければ空）。
+    Inside(&'a str),
+}
+
+/// 行ごとに fence との関係を返す。
+pub fn fence_lines<'a>(lines: &[&'a str]) -> Vec<FenceLine<'a>> {
+    let mut result = Vec::with_capacity(lines.len());
+    let mut open: Option<(char, usize, &'a str)> = None;
     for line in lines {
         let fence = fence_marker(line);
         match (open, fence) {
             (None, Some((marker, length, rest))) => {
                 if marker == '`' && rest.contains('`') {
-                    mask.push(false);
+                    result.push(FenceLine::Outside);
                 } else {
-                    open = Some((marker, length));
-                    mask.push(true);
+                    let info = rest.split_whitespace().next().unwrap_or("");
+                    open = Some((marker, length, info));
+                    result.push(FenceLine::Marker);
                 }
             }
-            (Some((marker, length)), Some((close, close_length, rest)))
+            (Some((marker, length, _)), Some((close, close_length, rest)))
                 if close == marker && close_length >= length && rest.trim().is_empty() =>
             {
                 open = None;
-                mask.push(true);
+                result.push(FenceLine::Marker);
             }
-            (Some(_), _) => mask.push(true),
-            (None, None) => mask.push(false),
+            (Some((_, _, info)), _) => result.push(FenceLine::Inside(info)),
+            (None, None) => result.push(FenceLine::Outside),
         }
     }
-    mask
+    result
 }
 
 /// `^ {0,3}(`{3,}|~{3,})` に当たれば（文字、長さ、残り）を返す。
@@ -82,6 +101,26 @@ pub fn strip_code_spans(line: &str) -> String {
         }
     }
     out
+}
+
+/// 行の code span の中身を、行の中の byte 位置と組にして順に返す（閉じの規則は
+/// [`strip_code_spans`] と同じ）。
+pub fn code_spans(line: &str) -> Vec<(usize, &str)> {
+    let bytes = line.as_bytes();
+    let mut spans = Vec::new();
+    let mut index = 0;
+    while let Some(at) = line[index..].find('`') {
+        let start = index + at;
+        let run = run_length(bytes, start);
+        match find_closing_run(bytes, start + run, run) {
+            Some(close) => {
+                spans.push((start, &line[start + run..close]));
+                index = close + run;
+            }
+            None => index = start + run,
+        }
+    }
+    spans
 }
 
 fn run_length(bytes: &[u8], start: usize) -> usize {

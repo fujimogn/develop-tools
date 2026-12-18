@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.37] - 2026-12-18
+
+### Added
+
+- Check paths and `bin/` commands written in current Markdown in `develop-docs-check` (rule `path`). Words in code spans and shell fences whose first segment is a tracked directory next to the document or one of its parents must name a tracked file or directory, a Cargo bin target, or a path that Git ignores. Records, plans, ADRs, designs, fixtures, TODO, CHANGELOG, OpenSpec and templates are skipped, as are placeholders and lines marked `<!-- path-ok: reason -->`. Findings are warnings, except in `--staged` and `--range` when the change removed or moved the referenced path; a line that explains a removal (such as 「作らない」「撤去」「旧」) and a path Git cannot judge for ignore stay warnings, and the message points to the marker. Mentions of 「子repo」「他repo」 now also mark another repository, which widens the existing `bun run` exclusion the same way.
+- Warn in `develop-docs-check` when every task of an active OpenSpec change is checked, so the change can be archived. Only `[x]` counts as done; `[-]` and other marks count as open. The exit code does not change.
+- Add `run-test-ramdisk` for optional local macOS test storage with separate scratch and fixture directories, bounded cleanup, and an SSD path when RAM preparation is unavailable. The account's RAM volumes hold at most 3/8 of physical memory and 4 volumes by default. A reservation left by a run that died is recovered by a later run, also when the run died during a disk change. Diagnostics use documented reason codes. `run-test-ramdisk status [--json]` shows each reservation and what the next run will do with it, without a lock. `--supports-protocol N` tells a caller whether the build accepts `--protocol N`. On the normal path a run starts 14 child processes, 13 disk commands and the callback (39 in the first build, also counting the callback), and reads the rest of the disk state in-process, about 1.2 s less per run on a MacBook Pro. On SSD the callback is supervised as before; only on the RAM volume does it take the terminal's foreground, end on a job-control stop such as Ctrl-Z (exit 146), and have processes it left in its group stopped before the volume is released.
+- Accept the per-machine `testRamdiskMib` and `testRamdiskVolumes` overrides for `run-test-ramdisk` in `heavy-check-slot.json`. Update `run-heavy-check` on a machine before declaring them there, since older versions reject unknown keys.
+
+### Changed
+
+- `run-heavy-check` keeps a cancellation signal ignored when it inherited the ignore. Started under `nohup` or with `&` from a non-interactive shell, it does not take SIGHUP or SIGINT as a cancellation, and its worker and payload inherit the ignore.
+
+### Fixed
+
+- Keep running check names visible in `run-heavy-check status` when a stale wait record refers to a reused PID.
+
+### Removed
+
+- Retire the Agent Room Shipper acceptance receipt in `check-release-version` and its private record-only mode in `ci-change-scope`. Regular CI classification and pre-push release-tag validation continue to apply.
+
 ## [0.6.36] - 2026-12-15
 
 ### Added
@@ -16,6 +37,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Recognize cargo-nextest 0.9.154 in generated Rust CI. Regenerate the managed workflow with the matching generator.
+- Refresh locked dependencies, including rustls 0.23.49 and AWS-LC 1.20.0.
 - Verify CHANGELOG commit links in batches in `develop-docs-check`, so large changelogs no longer start Git once or more per link. The accepted and rejected links are unchanged.
 - Apply the host's test thread limit in the macOS check that `release check` and `release platform-check` run on mini, instead of a fixed limit of 8.
 

@@ -14,6 +14,11 @@ pub(super) struct Admission {
     pub slots: u8,
     pub cargo_build_jobs: u64,
     pub nextest_test_threads: u64,
+    /// `run-test-ramdisk`'s budget overrides. heavy-check itself ignores them.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub test_ramdisk_mib: Option<u64>,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub test_ramdisk_volumes: Option<u64>,
 }
 
 fn positive_integer(value: &Value) -> Option<u64> {
@@ -26,6 +31,8 @@ impl Default for Admission {
             slots: 1,
             cargo_build_jobs: DEFAULT_PARALLELISM,
             nextest_test_threads: DEFAULT_PARALLELISM,
+            test_ramdisk_mib: None,
+            test_ramdisk_volumes: None,
         }
     }
 }
@@ -83,7 +90,11 @@ impl Admission {
         if object.keys().any(|key| {
             !matches!(
                 key.as_str(),
-                "slots" | "cargoBuildJobs" | "nextestTestThreads"
+                "slots"
+                    | "cargoBuildJobs"
+                    | "nextestTestThreads"
+                    | "testRamdiskMib"
+                    | "testRamdiskVolumes"
             )
         }) {
             return Err(contextual_error(io::Error::other(
@@ -102,10 +113,52 @@ impl Admission {
                 })
             })
         };
+        let override_number = |key: &str| {
+            object
+                .get(key)
+                .map(|value| {
+                    positive_integer(value).ok_or_else(|| {
+                        contextual_error(io::Error::other(format!(
+                            "expected {key} as a positive integer"
+                        )))
+                    })
+                })
+                .transpose()
+        };
         Ok(Self {
             slots,
             cargo_build_jobs: optional_number("cargoBuildJobs")?,
             nextest_test_threads: optional_number("nextestTestThreads")?,
+            test_ramdisk_mib: override_number("testRamdiskMib")?,
+            test_ramdisk_volumes: override_number("testRamdiskVolumes")?,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Admission;
+
+    fn load(text: &str) -> std::io::Result<Admission> {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("heavy-check-slot.json");
+        std::fs::write(&path, text).unwrap();
+        Admission::load(&path, false)
+    }
+
+    #[test]
+    fn test_ramdisk_overrides_are_optional_positive_integers() {
+        let plain = load(r#"{"slots":1}"#).unwrap();
+        assert_eq!(
+            (plain.test_ramdisk_mib, plain.test_ramdisk_volumes),
+            (None, None)
+        );
+        let tuned = load(r#"{"slots":1,"testRamdiskMib":8192,"testRamdiskVolumes":2}"#).unwrap();
+        assert_eq!(
+            (tuned.test_ramdisk_mib, tuned.test_ramdisk_volumes),
+            (Some(8192), Some(2))
+        );
+        let error = load(r#"{"slots":1,"testRamdiskVolumes":0}"#).err().unwrap();
+        assert!(error.to_string().contains("testRamdiskVolumes"), "{error}");
     }
 }

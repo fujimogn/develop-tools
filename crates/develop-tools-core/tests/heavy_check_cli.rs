@@ -259,21 +259,33 @@ fn status_observes_a_full_slot_without_registering_a_ticket() {
     assert!(waiter.try_acquire().unwrap().is_none());
     let next = data.join("queue/next");
     let sequence = std::fs::read(&next).unwrap();
-    let log = serde_json::json!({
+    let pid = std::process::id();
+    let acquired = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap();
+    let stale = serde_json::json!({
         "event": "acquired",
-        "runId": format!("{:x}-1", std::process::id()),
+        "runId": format!("{pid:x}-1"),
         "timestampEpochMs": 1,
+        "repo": "old-repo",
+        "command": "cargo check",
+    });
+    let current = serde_json::json!({
+        "event": "acquired",
+        "runId": format!("{pid:x}-{:x}", acquired.as_nanos()),
+        "timestampEpochMs": acquired.as_millis(),
         "repo": "test-repo",
         "command": "cargo test",
-    })
-    .to_string();
+    });
+    let log = format!("{stale}\n{current}\n");
     let mut logfile = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
         .open(data.join("wait.jsonl"))
         .unwrap();
-    writeln!(logfile, "{log}").unwrap();
+    write!(logfile, "{log}").unwrap();
+    drop(logfile);
 
     let mut child =
         supervisor::spawn(fixture_cli(home.path(), false).args(["status", "--json"])).unwrap();
@@ -296,9 +308,63 @@ fn status_observes_a_full_slot_without_registering_a_ticket() {
     assert_eq!(std::fs::read(next).unwrap(), sequence);
     assert_eq!(
         std::fs::read_to_string(data.join("wait.jsonl")).unwrap(),
-        format!("{log}\n")
+        log
     );
     assert!(waiter.try_acquire().unwrap().is_none());
+
+    // PID 1 belongs to another account on an ordinary book run.
+    if unsafe { libc::kill(1, 0) } != 0
+        && std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    {
+        let denied = serde_json::json!({
+            "event": "acquired",
+            "runId": "1-2",
+            "timestampEpochMs": 2,
+            "repo": "other-account",
+            "command": "cargo build",
+        });
+        let mut logfile = std::fs::OpenOptions::new()
+            .append(true)
+            .open(data.join("wait.jsonl"))
+            .unwrap();
+        writeln!(logfile, "{denied}").unwrap();
+        let output = fixture_cli(home.path(), false)
+            .args(["status", "--json"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let snapshot: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(
+            snapshot["running"][0]["repo"], "test-repo",
+            "EPERM on a stale PID must not hide the actual holder"
+        );
+    }
+
+    // Two plausible records for a single held slot leave its identity unknown.
+    let parent = unsafe { libc::getppid() };
+    let extra = serde_json::json!({
+        "event": "acquired",
+        "runId": format!("{parent:x}-{:x}", acquired.as_nanos()),
+        "timestampEpochMs": acquired.as_millis(),
+        "repo": "other-repo",
+        "command": "cargo check",
+    });
+    let mut logfile = std::fs::OpenOptions::new()
+        .append(true)
+        .open(data.join("wait.jsonl"))
+        .unwrap();
+    writeln!(logfile, "{extra}").unwrap();
+    drop(logfile);
+    let output = fixture_cli(home.path(), false)
+        .args(["status", "--json"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let snapshot: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        snapshot["running"],
+        serde_json::json!([{ "repo": null, "command": null, "elapsedMs": null }])
+    );
 }
 
 #[test]

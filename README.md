@@ -44,6 +44,7 @@ The resolver needs `curl`, `tar`, `jq` and `sha256sum` or `shasum`. In GitHub Ac
 | `check-staged-adr` | Check the structure of staged architecture decision records and their numbers against the ADR numbering contract in the staged `.develop-tools.json`. |
 | `inspect-adr` | Inspect all working-tree ADRs, including numbering, archives, the template and the README index. |
 | `run-heavy-check` | Serialize heavy checks for the current account while preserving payload arguments and standard input. |
+| `run-test-ramdisk` | Optionally run local macOS tests with RAM-backed scratch and fixture directories. |
 | `check-tsrs` | Verify the pinned tsrs supply in a Bun install root. |
 | `compare-tsrs` | Compare the normalized diagnostics of two pinned TypeScript compilers. |
 | `develop-secrets` | Build development secret files from secret references or standard input without printing the values. |
@@ -53,6 +54,64 @@ The resolver needs `curl`, `tar`, `jq` and `sha256sum` or `shasum`. In GitHub Ac
 | `evidence-figure` | Render comparison and topology diagrams from TOML, or check their committed SVG outputs. |
 
 Run a binary with `--help` for its options.
+
+## run-test-ramdisk
+
+Preinstall the CLI before running tests. On macOS, call `run-test-ramdisk --supports-protocol 1` on the executable found on PATH with a one-second deadline. Use the same executable only if the query exits 0; it exits 1 when that build does not accept `--protocol 1`, and 2 when the value is not a positive integer. Run the existing SSD check once if the executable is missing, the query fails or times out, or the executable cannot start. `run-test-ramdisk --protocol-version` prints each accepted version on its own line; a caller that reads it treats the version as supported when any line equals it. Standard CI and Linux can call their existing check directly. The check does not need to fetch or install the tool.
+
+```sh
+run-test-ramdisk --protocol 1 --size-mib 1024 --repo example --check unit \
+  --fixture input-data -- path/to/check-callback
+```
+
+Pass a capacity from 1 to 6144 MiB. The account's RAM volumes together hold at most 3/8 of physical memory and at most 4 volumes; a request whose total would exceed either, or exceed the memory free now, runs on SSD. A machine sets other limits with `testRamdiskMib` and `testRamdiskVolumes` (positive integers) in the same `~/.config/develop-tools/heavy-check-slot.json` that holds `nextestTestThreads`, declared per machine in the island's machine settings. Update `run-heavy-check` on that machine before adding them, since older versions reject unknown keys. Repository, check and fixture names use lowercase ASCII letters or digits with optional single hyphen separators, up to 32 bytes each. List each fixture name at most once. To use a shared heavy-check slot, run the wrapper inside the check that holds the slot.
+
+The callback receives `DEVELOP_TEST_RAMDISK_MODE=ram` only after the volume is ready. In that mode, `DEVELOP_TEST_RAMDISK_SCRATCH` names the scratch directory and `DEVELOP_TEST_RAMDISK_FIXTURE_<NAME>` names each requested fixture directory. Convert fixture names to uppercase and replace hyphens with underscores in the environment variable suffix. The callback receives `DEVELOP_TEST_RAMDISK_MODE=ssd` with the RAM storage variables unset when the tool selects SSD. The wrapper preserves `TMPDIR`. Set it from the scratch directory only in the environment of tests that need it. Keep the normal temporary directory for build tools and use the existing fixture paths in SSD mode.
+
+The tool runs the callback once, preserves its arguments and reports its exit status. Failed cleanup makes a successful callback exit nonzero and preserves an existing callback failure or interruption. On preparation failure the tool selects SSD when it can confirm no live disk was left behind. If it cannot confirm ownership or safe cleanup, it reports the failure and retains state for later inspection or recovery. A callback failure never triggers another invocation.
+
+On SSD the callback is supervised as before: the terminal's foreground stays with the tool's job, so Ctrl-Z suspends the tool's job and the shell gets the terminal back, and processes the callback leaves in its process group keep running. On the RAM volume, which is detached after the callback, the callback takes the terminal's foreground, so Ctrl-C and Ctrl-Z reach it directly. A stopped callback would keep the volume, so a job-control stop, Ctrl-Z included, ends it with `callback_job_control_stop` (exit 146 for Ctrl-Z), and processes it leaves in its group are stopped before the volume is released.
+
+Before each new RAM volume, the tool recovers reservations whose owner has exited. A reservation whose disk change or callback launch was cut short is held for 60 seconds after its last record update, then observed again: it is released once its recorded devices are gone, or after a normal, verified detach of its volume. A cancellation signal does not stop a disk change in progress; the change runs until the shortened cleanup deadline. Reservations from an earlier boot are released without touching any disk.
+
+`run-test-ramdisk status` shows each RAM reservation of the account: its stage, whether its run and callback are still running, whether its disk is still present, what the next run will do with it, and why new runs would use SSD now. `--json` prints the same as one object with `"version": 1` and `"supported": true`. On Linux and other systems without RAM volumes it prints only `{"version":1,"supported":false,"reservations":[]}`; the other fields are absent. Status only reads: it takes no lock, writes nothing and does not wait for a running run. A record is replaced atomically, so status never reads half of one. An unreadable record or one from a newer build is listed as `"record": "unreadable"`; one last written before the last restart reads as `"standing": "other_boot"`, and the next run removes it.
+
+Stages: `reserved`, `attaching`, `attached`, `creating_volume`, `volume_created`, `mounting`, `mounted`, `callback_starting`, `callback_running`, `releasing`. A run that finished or fell back to SSD has no entry. `next_run` is `keeps` (in use), `recovers_after_settling` (`settles_at` gives the Unix time), `recovers`, or `cannot_recover` (needs a person; the detail says what to check).
+
+| Status exit | Meaning |
+| --- | --- |
+| 0 | Nothing is left over: no reservations, or only those of running runs. |
+| 1 | Status could not be read. |
+| 2 | Invalid arguments. |
+| 3 | Leftovers exist, and the next run recovers every one of them. |
+| 4 | A leftover needs a person: it is unreadable, cannot be bound to its run, or is a run directory without a record while a RAM image no live run records exists. |
+
+Each diagnostic is one stderr line, `run-test-ramdisk: <code>: <detail>`. The code is stable; the detail is for people and may change.
+
+| Code | Meaning | Next step |
+| --- | --- | --- |
+| `invalid_arguments` | An option or the callback is missing or invalid; the detail names the value. Exit 2. | Fix the call. |
+| `signal_setup_failed` | Signal handlers could not be installed. Exit 1. | Report the detail. |
+| `ci` | `CI` is set; the callback runs on SSD. | None. |
+| `unsupported_platform` | Not macOS; the callback runs on SSD. | None. |
+| `lock_busy` | Another run is preparing or releasing RAM storage; this one runs on SSD. | None. |
+| `reservation_pending` | A reservation may still have a disk change in progress; new runs use SSD until it settles or is released. | Run `run-test-ramdisk status`. |
+| `reservation_limit` | The host's RAM reservation count is reached; the callback runs on SSD. | Run `run-test-ramdisk status`. |
+| `capacity_exceeded` | The request would exceed the host's RAM budget; the callback runs on SSD. | Request less, or wait for other runs. |
+| `memory_pressure` | Physical memory or current free memory cannot hold the request; the callback runs on SSD. | None. |
+| `prepare_failed` | Preparation failed and left nothing behind; the callback runs on SSD. | Report the detail if it repeats. |
+| `prepare_state_unknown` | Preparation failed and may have left a disk change behind. The callback did not run. Exit 1. | Run `run-test-ramdisk status`; later runs recover it. |
+| `callback_start_failed` | The callback could not be started. Exit 127. | Check the command. |
+| `callback_record_failed` | The callback's start could not be recorded, so it did not run. Exit 1. | Report the detail. |
+| `callback_failed` | Supervising the callback failed. | Report the detail. |
+| `callback_job_control_stop` | A callback on the RAM volume stopped on SIGTSTP (Ctrl-Z), SIGTTIN or SIGTTOU and was ended, so the volume can be released. Exit 128 plus that signal. | A RAM run cannot be suspended: run it again, or interrupt it with Ctrl-C instead. Otherwise, do not read the terminal from a background job. |
+| `cleanup_deferred` | The volume could not be released after the callback; a later run releases it. | Run `run-test-ramdisk status`. |
+| `reservation_retained` | A reservation left by an exited run could not be released yet. | Run `run-test-ramdisk status`. |
+| `reservation_recovered` | A reservation left by an exited run was released. | None. |
+| `reservation_unreadable` | A reservation record could not be read (corrupt, or a newer format). It is counted as 6144 MiB in use and never touched. | Update the tool. A record last written before the last restart is removed by the next run, since no RAM volume survives a restart. |
+| `recovery_failed` | Recovering one reservation failed; the others continue. | Run `run-test-ramdisk status`. |
+
+Set `DEVELOP_TEST_RAMDISK_TIMING` to a regular file outside the RAM disk to append one line per measured stage: `run-test-ramdisk: timing: run=<repo>-<check>-<pid> stage=<stage> ms=<milliseconds>`. The line shape is stable; stage names are not, and new stages may appear. Runs that share the file are told apart by `run`.
 
 ## Generate and check evidence figures
 
@@ -69,7 +128,7 @@ After a frozen Bun install, run `./resolve ci check-tsrs <install-root>` from th
 Run both compilers on the same prepared inputs. Use the same project, working directory and checking options, including `--noEmit --pretty false`. Supply absolute paths to the fixed compilers, and use compatibility mode for tsrs. When the project uses incremental checking, give each compiler its own build-info file.
 
 ```sh
-./resolve ci compare-tsrs --repo-root "$PWD" --cwd packages/ui-check \
+./resolve ci compare-tsrs --repo-root "$PWD" --cwd packages/<name> \
   --expect clean --timeout-ms 30000 \
   --tsc "$TSC_BIN" -p tsconfig.json --noEmit --pretty false \
   --tsrs "$TSRS_BIN" -p tsconfig.json --noEmit --pretty false --fast false
@@ -79,7 +138,7 @@ Use `--expect diagnostics` for a negative fixture. Both compilers must then exit
 
 ## Inspect all ADRs
 
-Run `./resolve ci inspect-adr` from the repository root. Declare at least one ADR numbering field (`adrMigratedThrough`, `adrReservedNumbers` or `adrSanitizedNumbers`) in `.config/develop-tools.json`. The command uses this current manifest contract; it does not read the retired `docs/adr/adr-contract.json`. The command reads the working tree, including unstaged and untracked ADRs; it does not require a Git index. Keep the template baseline at `scripts/develop-tools/adr-template.md` and the local template at `docs/adr/adr-template.md`. The baseline is a Markdown document and must remain available when replacing older scripts with this binary.
+Run `./resolve ci inspect-adr` from the repository root. Declare at least one ADR numbering field (`adrMigratedThrough`, `adrReservedNumbers` or `adrSanitizedNumbers`) in `.config/develop-tools.json`. The command uses this current manifest contract; it does not read the retired `docs/adr/adr-contract.json`. The command reads the working tree, including unstaged and untracked ADRs; it does not require a Git index. Keep the template baseline at `scripts/develop-tools/adr-template.md` and the local template at `docs/adr/adr-template.md`. The baseline is a Markdown document and must remain available when replacing older scripts with this binary. <!-- path-ok: 利用する repo の path -->
 
 The command reports template drift, missing README entries, duplicate or missing numbers, reserved-number reuse and invalid legacy or sanitized archive hashes. It writes no files. Exit codes are `0` for no findings, `1` for documentation violations and `2` for argument or input-reading failures. Use `check-staged-adr` for staged changes; that command does not check whole-tree template drift.
 
@@ -280,7 +339,6 @@ local の payload 75 は 1 に写し、signal は 128+signal とする。状態�
 安全な状態を用意できるホストで、正規の保持中 slot FD を検証できた場合は、元の枠を使う。
 stderr に `run-heavy-check: reused inherited slot` を出し、`acquired` に `reused: true` を記録する。
 継承の印があり FD を検証できなければ、理由を stderr に出して FIFO 登録前に exit 75 を返す。
-Shipper の sandbox では外側がホストで枠を保持する。sandbox への枠の bind mount や FD の転送は不要。
 
 stderr に `queued ticket=N`、待機中30秒ごとの `still waiting after Ns; head ticket=N`、
 `acquired after Ns`、`completed after Ns; exit=N`、または
@@ -322,4 +380,4 @@ Use `develop-tools file-name check --range BASE HEAD` to check paths added, modi
 
 A repository may set `fileNames.enabledRules` to the rule IDs it has adopted and `fileNames.excludedDirectories` to repository-relative directories containing generated or externally imported files. Directory exclusions apply to every checked extension. The common rules are bundled from the public CLI workspace’s `config/file-name-rules.json`. In the repository that publishes the naming rules document, `develop-tools file-name docs --render` prints the generated rules block, and `develop-tools file-name docs --check` detects edits to it.
 
-With CLI 0.6.33 or later, set `"versionedMarkdownDirectories": ["docs/releases"]` inside `fileNames` to allow names such as `docs/releases/1.2.3.md`. The exception applies to direct children with exactly three nonempty groups of ASCII digits separated by dots and a lowercase `.md` extension. The directory paths are relative to the repository root, and the checker reads the declaration from the Git index.
+With CLI 0.6.33 or later, set `"versionedMarkdownDirectories": ["docs/releases"]` inside `fileNames` to allow names such as `docs/releases/1.2.3.md`. The exception applies to direct children with exactly three nonempty groups of ASCII digits separated by dots and a lowercase `.md` extension. The directory paths are relative to the repository root, and the checker reads the declaration from the Git index. <!-- path-ok: 利用する repo の path -->

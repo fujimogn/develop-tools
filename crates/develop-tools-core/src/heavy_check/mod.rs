@@ -78,6 +78,14 @@ const RESULT_FD_ENV: &str = "DEVELOP_HEAVY_CHECK_RESULT_FD";
 
 /// Shared production/fixture entry. Only account/filesystem/clock are injectable;
 /// production has no test path override or environment-only admission bypass.
+/// This machine's `run-test-ramdisk` budget overrides (MiB, volumes) from the
+/// account's heavy-check-slot.json. A missing file gives none.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn test_ramdisk_overrides() -> io::Result<(Option<u64>, Option<u64>)> {
+    let admission = Admission::load(&Admission::path(&state::OsAccount)?, false)?;
+    Ok((admission.test_ramdisk_mib, admission.test_ramdisk_volumes))
+}
+
 pub fn run(
     args: Vec<OsString>,
     source: &impl AccountSource,

@@ -14,6 +14,7 @@
     "archive-changelog",
     "release-notes",
     "evidence-figure",
-    "run-heavy-check"
+    "run-heavy-check",
+    "run-test-ramdisk"
   ]
 }

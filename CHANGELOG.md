@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.38] - 2026-12-18
+
+### Fixed
+
+- Run the CLI tests with cargo-nextest in the Test and Release workflows and in the development instructions. Tests that supervise child processes need one process per test, and plain `cargo test` failed them, which left v0.6.37 without Release assets.
+
 ## [0.6.37] - 2026-12-18
 
 ### Added

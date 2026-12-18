@@ -26,8 +26,15 @@ jobs:
           bun-version-file: .bun-version
       # I1〜I6 の runtime 契約は test 専用 example を使い、Release の bin 一覧には含めない。
       - run: cargo build --locked -p develop-tools-core --example heavy-check-harness
+      # 子 process を見張る試験は 1 試験 = 1 process を前提にする（同じ process で並べると他の試験の子を回収し、試験の process まで止める）。
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: cargo-nextest@0.9.154
+          checksum: true
+          fallback: none
       - name: Run tests including heavy-check runtime contracts
-        run: HEAVY_CHECK_TEST_HARNESS="$PWD/target/debug/examples/heavy-check-harness" cargo test --locked
+        run: HEAVY_CHECK_TEST_HARNESS="$PWD/target/debug/examples/heavy-check-harness" cargo nextest run --locked --workspace --profile ci
+      - run: cargo test --locked --doc
       - name: Release の一覧を workspace の binary target と照合
         run: |
           set -euo pipefail

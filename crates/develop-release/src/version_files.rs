@@ -800,9 +800,18 @@ fn validate_subset_config(reader: &mut Reader, manifest: &str) -> Result<(), Str
                 .into_owned();
             if reader.source.exists(&config)? {
                 let value = toml_value(&reader.read(&config)?, &config)?;
-                if ["source", "patch", "replace", "registries", "registry"]
-                    .iter()
-                    .any(|key| value.get(*key).is_some())
+                // `registry.global-min-publish-age` (Cargo 1.100) only delays new resolutions;
+                // it does not change where dependencies come from.
+                let registry_changes_source = value
+                    .get("registry")
+                    .and_then(toml::Value::as_table)
+                    .map_or(value.get("registry").is_some(), |table| {
+                        table.keys().any(|key| key != "global-min-publish-age")
+                    });
+                if registry_changes_source
+                    || ["source", "patch", "replace", "registries"]
+                        .iter()
+                        .any(|key| value.get(*key).is_some())
                 {
                     return Err(format!(
                         "subset_dependency_unsupported: {config}: source・registry・patch/replace 設定は未対応です。標準 registry の宣言へ直すか設定の対応を確認してください"
@@ -827,15 +836,14 @@ fn validate_subset_lock(
         .into_iter()
         .flatten()
     {
-        if let Some(name) = package.get("name").and_then(toml::Value::as_str) {
-            if package.get("source").is_none()
-                && packages.values().any(|known| known == name)
-                && !expected.contains(name)
-            {
-                return Err(format!(
-                    "subset_unexpected_package: {lock}: {name} は静的閉包の外です。path 宣言と lock を確認してください"
-                ));
-            }
+        if let Some(name) = package.get("name").and_then(toml::Value::as_str)
+            && package.get("source").is_none()
+            && packages.values().any(|known| known == name)
+            && !expected.contains(name)
+        {
+            return Err(format!(
+                "subset_unexpected_package: {lock}: {name} は静的閉包の外です。path 宣言と lock を確認してください"
+            ));
         }
         for dependency in package
             .get("dependencies")
@@ -974,7 +982,7 @@ fn subset_visit(
                 let supported = if let Some(dependency) = feature.strip_prefix("dep:") {
                     registry.contains(dependency)
                 } else if let Some((dependency, member)) = feature.split_once('/') {
-                    registry.contains(dependency.strip_suffix('?').unwrap_or(dependency))
+                    registry.contains(dependency.trim_suffix('?'))
                         && !member.is_empty()
                         && !member.contains(['/', '?', ':'])
                 } else {
@@ -1650,15 +1658,6 @@ fn replace_lock_section(
 mod tests {
     use super::*;
 
-    struct ChildFixture(std::process::Child);
-
-    impl Drop for ChildFixture {
-        fn drop(&mut self) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-        }
-    }
-
     struct StdoutReadFailure {
         _pipe: std::process::ChildStdout,
     }
@@ -1672,7 +1671,7 @@ mod tests {
     #[test]
     fn stdout_read_error_reaps_batch_child_before_returning() {
         use std::process::{Command, Stdio};
-        let mut child = ChildFixture(
+        let mut child = std::mem::DropGuard::new(
             Command::new("/bin/sh")
                 .args(["-c", "exec sleep 0.05"])
                 .stdin(Stdio::piped())
@@ -1680,12 +1679,16 @@ mod tests {
                 .stderr(Stdio::piped())
                 .spawn()
                 .unwrap(),
+            |mut child| {
+                let _ = child.kill();
+                let _ = child.wait();
+            },
         );
-        let pid = child.0.id().to_string();
+        let pid = child.id().to_string();
         let stdout = StdoutReadFailure {
-            _pipe: child.0.stdout.take().unwrap(),
+            _pipe: child.stdout.take().unwrap(),
         };
-        let result = batch_output(&mut child.0, "x".repeat(128 * 1024), stdout);
+        let result = batch_output(&mut child, "x".repeat(128 * 1024), stdout);
         assert!(result.is_none());
         // kill -0 also sees a zombie, so this checks wait/reaping before Drop.
         let present = Command::new("/bin/sh")

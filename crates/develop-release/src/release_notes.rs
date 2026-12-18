@@ -65,7 +65,7 @@ pub(crate) fn remote_repo(root: &Path) -> Result<String, String> {
         .or_else(|| remote.strip_prefix("ssh://git@github.com/"))
         .or_else(|| remote.strip_prefix("https://github.com/"))
         .ok_or("origin は GitHub URL ではありません")?;
-    let repo = path.strip_suffix(".git").unwrap_or(path);
+    let repo = path.trim_suffix(".git");
     if !valid_repo(repo) {
         return Err("origin から repo を安全に決められません".to_owned());
     }

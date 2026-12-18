@@ -42,7 +42,7 @@ pub fn check(input: &Input) -> Vec<RuleFinding> {
             .iter()
             .any(|part| !kebab_case(part));
         let name = parts[parts.len() - 1];
-        let stem = name.strip_suffix(".md").unwrap_or(name);
+        let stem = name.trim_suffix(".md");
         if directory_invalid || (name != INDEX_FILE_NAME && !document_stem(stem)) {
             findings.push(RuleFinding::new(
                 Rule::DocsName,
@@ -143,7 +143,7 @@ pub fn check(input: &Input) -> Vec<RuleFinding> {
 }
 
 fn document_stem(value: &str) -> bool {
-    let stem = value.strip_prefix('_').unwrap_or(value);
+    let stem = value.trim_prefix('_');
     !stem.is_empty()
         && stem.split('-').all(|word| {
             !word.is_empty()

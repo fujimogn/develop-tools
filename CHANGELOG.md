@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.40] - 2026-12-19
+
+### Fixed
+
+- `check-release-version` no longer rejects a `.cargo/config.toml` whose `[registry]` table only sets `global-min-publish-age` (the Cargo 1.100 dependency cooldown). It only delays new resolutions and does not change where dependencies come from. Other `[registry]` keys are still refused.
+
+### Changed
+
+- Building from source now requires Rust 1.100 or later (`rust-version` raised from 1.85).
+
 ## [0.6.39] - 2026-12-18
 
 ### Added

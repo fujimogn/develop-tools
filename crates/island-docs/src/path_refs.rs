@@ -127,7 +127,7 @@ fn normalize<'a>(word: &'a str, self_prefix: Option<&str>) -> Option<&'a str> {
     if let Some(rest) = self_prefix.and_then(|prefix| word.strip_prefix(prefix)) {
         word = rest;
     }
-    word = word.strip_prefix("./").unwrap_or(word);
+    word = word.trim_prefix("./");
     // 行番号（`a.rs:12`、`a.rs:12-20`、`a.rs:12–20,30`）と fragment を外す。
     if let Some((path, suffix)) = word.split_once(':')
         && suffix.starts_with(|c: char| c.is_ascii_digit())

@@ -655,11 +655,12 @@ impl Family {
             if let Some(signal) = signal::received() {
                 self.signal(signal, clock)?;
             }
-            if let Some((_, start)) = self.stopping {
-                if !self.killed && clock.now().saturating_sub(start) >= SIGNAL_GRACE {
-                    self.signal_owned_group(libc::SIGKILL)?;
-                    self.killed = true;
-                }
+            if let Some((_, start)) = self.stopping
+                && !self.killed
+                && clock.now().saturating_sub(start) >= SIGNAL_GRACE
+            {
+                self.signal_owned_group(libc::SIGKILL)?;
+                self.killed = true;
             }
             self.consume_child_wake()?;
             if self.stopped()? {
@@ -672,20 +673,19 @@ impl Family {
             // Keyboard signals target the foreground worker group, not this
             // group-external supervisor. An observed worker signal is therefore
             // a cancellation request too; ordinary exit 128+N is not.
-            if self.stopping.is_none() {
-                if let Some(signal) = self
+            if self.stopping.is_none()
+                && let Some(signal) = self
                     .worker_signal
                     .filter(|signal| [libc::SIGINT, libc::SIGTERM, libc::SIGHUP].contains(signal))
-                {
-                    self.signal(signal, clock)?;
-                }
+            {
+                self.signal(signal, clock)?;
             }
             let mut next_check = RETRY_INTERVAL;
-            if !self.killed {
-                if let Some((_, start)) = self.stopping {
-                    next_check = next_check
-                        .min(SIGNAL_GRACE.saturating_sub(clock.now().saturating_sub(start)));
-                }
+            if !self.killed
+                && let Some((_, start)) = self.stopping
+            {
+                next_check =
+                    next_check.min(SIGNAL_GRACE.saturating_sub(clock.now().saturating_sub(start)));
             }
             if self.killed || (self.worker_signal.is_some() && self.stopping.is_none()) {
                 // Stop confirmation measures OS progress in real monotonic time;

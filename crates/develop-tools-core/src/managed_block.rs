@@ -118,8 +118,8 @@ fn lines(bytes: &[u8]) -> impl Iterator<Item = (usize, &[u8])> {
 }
 
 fn trim_line_ending(line: &[u8]) -> &[u8] {
-    let line = line.strip_suffix(b"\n").unwrap_or(line);
-    line.strip_suffix(b"\r").unwrap_or(line)
+    let line = line.trim_suffix(b"\n");
+    line.trim_suffix(b"\r")
 }
 
 fn hash(bytes: &[u8]) -> String {

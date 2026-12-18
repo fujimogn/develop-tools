@@ -2219,7 +2219,7 @@ fn render_contract_accepts_reordered_options_and_rejects_missing_required_option
     for missing in ["--from", "--to", "--tag"] {
         let args = render_args(&end);
         let mut reduced = vec!["render"];
-        for pair in args[1..].chunks_exact(2) {
+        for pair in args[1..].as_chunks::<2>().0 {
             if pair[0] != missing {
                 reduced.extend_from_slice(pair);
             }

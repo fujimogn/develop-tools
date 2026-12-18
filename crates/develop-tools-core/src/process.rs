@@ -81,12 +81,11 @@ pub fn child_reason_token(stdout: &[u8], stderr: &[u8], output_limit: usize) -> 
     if stdout.len() >= output_limit || stderr.len() >= output_limit {
         return None;
     }
-    if let Ok(value) = serde_json::from_slice::<serde_json::Value>(stdout) {
-        if let Some(reason) = value.get("reason").and_then(|item| item.as_str()) {
-            if is_reason_token(reason) {
-                return Some(reason.to_owned());
-            }
-        }
+    if let Ok(value) = serde_json::from_slice::<serde_json::Value>(stdout)
+        && let Some(reason) = value.get("reason").and_then(|item| item.as_str())
+        && is_reason_token(reason)
+    {
+        return Some(reason.to_owned());
     }
     let text = std::str::from_utf8(stderr).ok()?;
     let trimmed = text.trim_end_matches(['\n', '\r']);
@@ -175,6 +174,6 @@ pub fn child_termination_suffix(input: &str) -> Option<&str> {
 }
 
 fn is_child_detail_continuation(after: &str) -> bool {
-    let after = after.strip_prefix(' ').unwrap_or(after);
+    let after = after.trim_prefix(' ');
     child_termination_suffix(after).is_some_and(|suffix| suffix.len() == after.len())
 }

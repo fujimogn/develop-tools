@@ -185,7 +185,7 @@ impl Rule<'_> {
         match self.pattern {
             "typescript" => {
                 let base = stem.split('.').next().unwrap_or_default();
-                plain(base.strip_prefix('_').unwrap_or(base))
+                plain(base.trim_prefix('_'))
             }
             "markdown" => {
                 let pieces: Vec<_> = stem.splitn(4, '-').collect();
@@ -206,7 +206,7 @@ impl Rule<'_> {
                     })
             }
             "shell" => {
-                let mut base = stem.strip_prefix('_').unwrap_or(stem);
+                let mut base = stem.trim_prefix('_');
                 let ordered = base
                     .split_once('-')
                     .filter(|(order, _)| ascii_digits(order, 2))
@@ -320,7 +320,7 @@ fn git_output(
 
 fn git_path(cwd: &Path, option: &str) -> Result<PathBuf, String> {
     let bytes = git_output(crate::git(cwd), &["rev-parse", option])?;
-    let path = bytes.strip_suffix(b"\n").unwrap_or(&bytes);
+    let path = bytes.trim_suffix(b"\n");
     Ok(PathBuf::from(OsStr::from_bytes(path)))
 }
 

@@ -528,10 +528,9 @@ pub fn prepare(
             if let (Ok(left), Ok(right)) = (
                 std::fs::symlink_metadata(&home),
                 std::fs::symlink_metadata(&account.home),
-            ) {
-                if Identity::of(&left) == Identity::of(&right) {
-                    return Err(error);
-                }
+            ) && Identity::of(&left) == Identity::of(&right)
+            {
+                return Err(error);
             }
             prepare_at(
                 &home,
@@ -977,10 +976,10 @@ impl State {
         let file = unsafe { File::from_raw_fd(fd) };
         let meta = file.metadata().map_err(|e| io_error(&path, e))?;
         check(&path, &meta, policy, self.uid, hooks)?;
-        if let Some(stat) = before {
-            if stat_identity(&stat) != Identity::of(&meta) {
-                return Err(unsafe_path(&path, UnsafeReason::Replaced));
-            }
+        if let Some(stat) = before
+            && stat_identity(&stat) != Identity::of(&meta)
+        {
+            return Err(unsafe_path(&path, UnsafeReason::Replaced));
         }
         let identity = Identity::of(&meta);
         self.entries.push(Entry {

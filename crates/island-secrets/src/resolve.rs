@@ -124,7 +124,7 @@ fn read_parallel(
     concurrency: usize,
 ) -> Vec<Result<Secret, Failure>> {
     let results: Mutex<Vec<Option<Result<Secret, Failure>>>> =
-        Mutex::new((0..references.len()).map(|_| None).collect());
+        Mutex::new(Vec::from_fn(references.len(), |_| None));
     let next = AtomicUsize::new(0);
     let workers = concurrency.clamp(1, references.len().max(1));
     thread::scope(|scope| {

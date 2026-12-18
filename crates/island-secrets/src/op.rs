@@ -156,7 +156,7 @@ fn spawn_failure(error: std::io::Error) -> Failure {
 /// 全体を trim すると、PEM の末尾改行のように意味のある空白が変わる（`infra` と同じ扱い）。
 fn strip_one_newline(raw: &str) -> &str {
     raw.strip_suffix('\n')
-        .map(|value| value.strip_suffix('\r').unwrap_or(value))
+        .map(|value| value.trim_suffix('\r'))
         .unwrap_or(raw)
 }
 

@@ -136,6 +136,27 @@ fn nested_source_replacement_is_not_ignored() {
 }
 
 #[test]
+fn publish_age_cooldown_is_accepted_but_other_registry_settings_are_not() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "learner/.cargo/config.toml",
+        "[registry]\nglobal-min-publish-age = \"3 days\"\n",
+    );
+    fixture.seal();
+    let commit = fixture.git(&["rev-parse", "HEAD"]);
+    VersionFiles::load(&fixture.root).expect("cooldown does not change the dependency source");
+    VersionFiles::load_at(&fixture.root, &commit).expect("cooldown at a commit");
+    for config in [
+        "[registry]\nglobal-min-publish-age = \"3 days\"\ndefault = \"mirror\"\n",
+        "[registry]\ntoken = \"x\"\n",
+    ] {
+        let fixture = Fixture::new();
+        fixture.write("learner/.cargo/config.toml", config);
+        fixture.assert_unsupported();
+    }
+}
+
+#[test]
 fn malformed_registry_attributes_are_not_accepted_as_leaves() {
     let fixture = Fixture::new();
     fixture.write(

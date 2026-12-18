@@ -139,7 +139,7 @@ fn the_same_reference_is_read_once() {
 /// `resolve-bounded-concurrency`: 同時に走る `op` は上限を超えない。
 #[test]
 fn parallel_reads_stay_within_the_limit() {
-    let references: Vec<String> = (0..12).map(|i| format!("op://v/item{i}/f")).collect();
+    let references: Vec<String> = Vec::from_fn(12, |i| format!("op://v/item{i}/f"));
     let script: Vec<_> = references.iter().map(|r| (r, vec![Ok("x")])).collect();
     let op = FakeOp {
         delay: Duration::from_millis(20),

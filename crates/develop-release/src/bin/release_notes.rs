@@ -50,9 +50,7 @@ impl RenderArgs {
 /// 生の Git/manifest エラーには入力や本文が含まれうるため、既知の構造 code だけを返す。
 fn structure_code(error: &str) -> &'static str {
     // section_at の固定した説明だけを外し、入力値を含みうる後続の文章は判定しない。
-    let error = error
-        .strip_prefix("release.notes の changelog-section を作れません（")
-        .unwrap_or(error);
+    let error = error.trim_prefix("release.notes の changelog-section を作れません（");
     [
         "manifest_duplicated",
         "manifest_legacy",

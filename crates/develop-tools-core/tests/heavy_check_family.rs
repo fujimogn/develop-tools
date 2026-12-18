@@ -507,19 +507,15 @@ fn worker_stops_when_supervisor_dies_before_start_handshake() {
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     sender.configure_worker(&mut command);
-    struct Probe(Child);
-    impl Drop for Probe {
-        fn drop(&mut self) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-        }
-    }
-    let mut worker = Probe(spawn(&mut command).unwrap());
+    let mut worker = std::mem::DropGuard::new(spawn(&mut command).unwrap(), |mut child: Child| {
+        let _ = child.kill();
+        let _ = child.wait();
+    });
     drop(sender);
     drop(receiver);
     let deadline = Instant::now() + Duration::from_secs(2);
     loop {
-        if worker.0.try_wait().unwrap().is_some() {
+        if worker.try_wait().unwrap().is_some() {
             break;
         }
         assert!(

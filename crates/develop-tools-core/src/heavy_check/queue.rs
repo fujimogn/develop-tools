@@ -219,12 +219,12 @@ fn below_slot_limit(state: &State) -> Result<bool, StateError> {
 
 impl Drop for Ticket {
     fn drop(&mut self) {
-        if self.pending {
-            if let Ok(_guard) = Guard::lock(self.state.guard()) {
-                // A replaced path must never cause removal of another waiter's ticket.
-                if self.state.validate(&NativeFilesystem).is_ok() {
-                    let _ = remove(&self.state, &self.name, &self.file);
-                }
+        if self.pending
+            && let Ok(_guard) = Guard::lock(self.state.guard())
+        {
+            // A replaced path must never cause removal of another waiter's ticket.
+            if self.state.validate(&NativeFilesystem).is_ok() {
+                let _ = remove(&self.state, &self.name, &self.file);
             }
         }
     }
@@ -347,15 +347,9 @@ fn tickets(state: &State) -> Result<Vec<String>, StateError> {
         }
         return Err(error(state, io::Error::last_os_error()));
     }
-    struct Directory(*mut libc::DIR);
-    impl Drop for Directory {
-        fn drop(&mut self) {
-            unsafe {
-                libc::closedir(self.0);
-            }
-        }
-    }
-    let dir = Directory(dir);
+    let dir = std::mem::DropGuard::new(dir, |dir| unsafe {
+        libc::closedir(dir);
+    });
     let mut names = Vec::new();
     loop {
         // readdir uses NULL for both EOF and error; never treat an I/O error
@@ -363,7 +357,7 @@ fn tickets(state: &State) -> Result<Vec<String>, StateError> {
         unsafe {
             *crate::process::group::errno_location() = 0;
         }
-        let entry = unsafe { libc::readdir(dir.0) };
+        let entry = unsafe { libc::readdir(*dir) };
         if entry.is_null() {
             let errno = unsafe { *crate::process::group::errno_location() };
             if errno != 0 {

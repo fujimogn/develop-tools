@@ -152,7 +152,7 @@ pub fn temp_path(target: &Path) -> io::Result<PathBuf> {
     let mut random = [0u8; 8];
     getrandom::fill(&mut random).map_err(|error| io::Error::other(error.to_string()))?;
     let random: String = random.iter().map(|b| format!("{b:02x}")).collect();
-    let stem = name.strip_prefix('.').unwrap_or(&name);
+    let stem = name.trim_prefix('.');
     Ok(parent_dir(target).join(format!(".{stem}.{random}{TEMP_SUFFIX}")))
 }
 

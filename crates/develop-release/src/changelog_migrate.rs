@@ -153,10 +153,7 @@ fn origin(repo: &Path) -> Result<String> {
         .strip_prefix("https://github.com/")
         .or_else(|| url.strip_prefix("git@github.com:"))
         .ok_or_else(|| "origin is not a GitHub URL".to_owned())?;
-    let identity = tail
-        .strip_suffix(".git")
-        .unwrap_or(tail)
-        .trim_end_matches('/');
+    let identity = tail.trim_suffix(".git").trim_end_matches('/');
     let (owner, name) = identity
         .split_once('/')
         .ok_or_else(|| "origin has no owner/repo".to_owned())?;
@@ -361,10 +358,10 @@ fn version_tag(value: &str) -> bool {
 
 fn validate_stamped(items: &[Item], identity: &str) -> Result<()> {
     for item in items {
-        if let Some(url) = &item.existing_release_url {
-            if !url.starts_with(&format!("https://github.com/{identity}/releases/tag/")) {
-                return Err(format!("stamp URL origin mismatch at line {}", item.line));
-            }
+        if let Some(url) = &item.existing_release_url
+            && !url.starts_with(&format!("https://github.com/{identity}/releases/tag/"))
+        {
+            return Err(format!("stamp URL origin mismatch at line {}", item.line));
         }
     }
     Ok(())
@@ -431,12 +428,11 @@ fn replacement_keys(repo: &Path, commit: &str, parents: &[&str]) -> Result<HashS
                         removed.insert("\0unparsed".to_owned());
                     }
                 }
-            } else if let Some(content) = line.strip_prefix('+') {
-                if !line.starts_with("+++") {
-                    if let Some(item) = parse_historical_item(content, 0) {
-                        added.insert(item.key);
-                    }
-                }
+            } else if let Some(content) = line.strip_prefix('+')
+                && !line.starts_with("+++")
+                && let Some(item) = parse_historical_item(content, 0)
+            {
+                added.insert(item.key);
             }
         }
         flush(&mut removed, &mut added, &mut replacements);

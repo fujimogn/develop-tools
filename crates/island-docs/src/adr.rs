@@ -196,7 +196,7 @@ fn strip_inline_code(line: &str) -> String {
     let mut inside = false;
     for ch in line.chars() {
         if ch == '`' {
-            inside = !inside;
+            inside.toggle();
             continue;
         }
         if !inside {

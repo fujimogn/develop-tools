@@ -722,9 +722,7 @@ fn oxc_compare_placement(value: &Value) -> Result<OxcComparePlacement, String> {
             .ok_or_else(|| format!("{FIELD}.{key} は空でない1行の文字列にしてください"))
     };
     let workflow = text("workflow")?;
-    let workflow = workflow
-        .strip_prefix(".github/workflows/")
-        .unwrap_or(workflow);
+    let workflow = workflow.trim_prefix(".github/workflows/");
     let (stem, extension) = workflow.rsplit_once('.').unwrap_or_default();
     if stem.is_empty()
         || stem.starts_with('.')

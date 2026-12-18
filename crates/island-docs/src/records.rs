@@ -351,14 +351,14 @@ fn changelog_format_with_layout_kind(
             current_version = None;
             match parse_month_heading(line) {
                 Some(month) => {
-                    if let Some(previous) = previous_month.as_deref() {
-                        if previous < month.as_str() {
-                            findings.push(finding(
-                                layout_kind,
-                                Some(line_number),
-                                "CHANGELOG.md の月見出しは新しい月から並べてください",
-                            ));
-                        }
+                    if let Some(previous) = previous_month.as_deref()
+                        && previous < month.as_str()
+                    {
+                        findings.push(finding(
+                            layout_kind,
+                            Some(line_number),
+                            "CHANGELOG.md の月見出しは新しい月から並べてください",
+                        ));
                     }
                     previous_month = Some(month.clone());
                     current_month = Some(month);

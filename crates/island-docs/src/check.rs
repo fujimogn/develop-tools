@@ -197,13 +197,12 @@ pub fn run(repo: &Repo, mut mode: Mode) -> Result<Outcome, String> {
     } else {
         None
     };
-    if let Some(path) = manifest {
-        if entries
+    if let Some(path) = manifest
+        && entries
             .iter()
             .any(|entry| entry.path == path && !entry.is_regular_file())
-        {
-            return Err(format!("{path}: manifest は通常の file にしてください"));
-        }
+    {
+        return Err(format!("{path}: manifest は通常の file にしてください"));
     }
     let mut to_read = Vec::new();
     for entry in &entries {
@@ -685,7 +684,7 @@ fn check_script_references(input: &Input) -> Vec<Finding> {
                                 unknown_workspace = Some(value.to_owned());
                             }
                         } else {
-                            workspace = Some(value.strip_prefix("./").unwrap_or(value).to_owned());
+                            workspace = Some(value.trim_prefix("./").to_owned());
                         }
                     } else if !word.starts_with("--") {
                         script = Some(word);

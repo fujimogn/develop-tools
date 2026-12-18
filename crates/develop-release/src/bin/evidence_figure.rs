@@ -390,7 +390,7 @@ struct Decimal {
 
 impl Decimal {
     fn from_decimal(input: &str) -> Result<Self, &'static str> {
-        let unsigned = input.strip_prefix(['+', '-']).unwrap_or(input);
+        let unsigned = input.trim_prefix(['+', '-']);
         let (integer, fraction) = match unsigned.split_once('.') {
             Some((integer, fraction)) if !fraction.is_empty() => (integer, fraction),
             Some(_) => return Err(NUMBER_FORMAT),

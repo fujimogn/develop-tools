@@ -110,7 +110,7 @@ pub fn parse(content: &str) -> Vec<Entry> {
 /// `[export ]KEY[ ]=[ ]rest` を分ける。`KEY =` も key として読む（読まないと、同じ key の行が
 /// 重なる）。
 fn split_assignment(line: &str) -> Option<(&str, &str)> {
-    let line = line.strip_suffix('\r').unwrap_or(line).trim_start();
+    let line = line.trim_suffix('\r').trim_start();
     let line = line
         .strip_prefix("export")
         .filter(|rest| rest.starts_with([' ', '\t']))
@@ -131,7 +131,7 @@ fn find_closing(lines: &[&str], start: usize, rest: &str, quote: char) -> Option
         if offset > 0 {
             inner.push('\n');
         }
-        let line = line.strip_suffix('\r').unwrap_or(line);
+        let line = line.trim_suffix('\r');
         for c in line.chars() {
             if escaped {
                 escaped = false;
@@ -191,7 +191,7 @@ fn unescape_dollar(text: &str) -> String {
 
 /// quote の無い値: 空白で始まる `#` 以降を落とし、前後の空白を落とす。
 fn unquoted(rest: &str) -> String {
-    let rest = rest.strip_suffix('\r').unwrap_or(rest);
+    let rest = rest.trim_suffix('\r');
     let end = rest
         .char_indices()
         .find(|(i, c)| *c == '#' && (*i == 0 || rest[..*i].ends_with([' ', '\t'])))

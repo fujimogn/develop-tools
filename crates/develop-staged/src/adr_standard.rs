@@ -289,15 +289,14 @@ pub fn inspect(options: &Options, validators: &ArchiveValidators) -> Vec<Issue> 
         let is_new = options
             .migrated_through
             .is_none_or(|boundary| number > boundary);
-        if is_new {
-            if let Some(confirmation) = extract_confirmation_section(&content) {
-                if confirmation.contains(LEGACY_CONFIRMATION_MARKER) {
-                    issues.push(issue(
+        if is_new
+            && let Some(confirmation) = extract_confirmation_section(&content)
+            && confirmation.contains(LEGACY_CONFIRMATION_MARKER)
+        {
+            issues.push(issue(
                         "boilerplate-confirmation",
                         format!("新規 ADR の Confirmation が移行 boilerplate のままです。固有の検証手段 (テスト名 / CI ジョブ / 監査コマンド / 実機手順) を書いてください: {file}"),
                     ));
-                }
-            }
         }
 
         if !readme.contains(&file) {
@@ -444,15 +443,14 @@ pub fn inspect_staged_with_index(
         let is_new = options
             .migrated_through
             .is_none_or(|boundary| number > boundary);
-        if is_new {
-            if let Some(confirmation) = extract_confirmation_section(&file.content) {
-                if confirmation.contains(LEGACY_CONFIRMATION_MARKER) {
-                    issues.push(issue(
+        if is_new
+            && let Some(confirmation) = extract_confirmation_section(&file.content)
+            && confirmation.contains(LEGACY_CONFIRMATION_MARKER)
+        {
+            issues.push(issue(
                         "boilerplate-confirmation",
                         format!("新規 ADR の Confirmation が移行 boilerplate のままです。固有の検証手段 (テスト名 / CI ジョブ / 監査コマンド / 実機手順) を書いてください: {}", file.name),
                     ));
-                }
-            }
         }
 
         if !readme.contains(&file.name) {

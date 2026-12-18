@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.39] - 2026-12-18
+
+### Added
+
+- Let each repository restyle every `evidence-figure` kind. Named color roles, the font, corner radii and line width can be set once in `.config/evidence-figure.toml` and per figure in `[theme]`, with `[theme.dark]` for dark outputs. Changing the style makes `check-dir` report affected figures as stale. Default comparison, match and layout output is unchanged.
+
+### Changed
+
+- Draw the hub and nested diagrams of `evidence-figure` in the same slate colors, font and default accent (`#0369a1`) as the bar and match figures. A topology `[theme]` no longer needs `accent` next to `mode`.
+
 ## [0.6.38] - 2026-12-18
 
 ### Fixed

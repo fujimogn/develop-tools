@@ -711,3 +711,263 @@ fn reports_unexpected_single_svg_when_a_suffixed_toml_owns_its_own_pair() {
         assert!(run(root, &["check-dir", "."]).status.success());
     }
 }
+
+// Bytes committed by repositories before the style became configurable.
+const DEFAULT_GOLDENS: [(&str, &str, &[u8]); 4] = [
+    (
+        "comparison",
+        include_str!("fixtures/evidence-figure/comparison.toml"),
+        include_bytes!("fixtures/evidence-figure/comparison.svg"),
+    ),
+    (
+        "comparison-worse",
+        include_str!("fixtures/evidence-figure/comparison-worse.toml"),
+        include_bytes!("fixtures/evidence-figure/comparison-worse.svg"),
+    ),
+    (
+        "comparison-no-aa",
+        include_str!("fixtures/evidence-figure/comparison-no-aa.toml"),
+        include_bytes!("fixtures/evidence-figure/comparison-no-aa.svg"),
+    ),
+    (
+        "match",
+        include_str!("fixtures/evidence-figure/match.toml"),
+        include_bytes!("fixtures/evidence-figure/match.svg"),
+    ),
+];
+
+const LAYOUT: &str = include_str!("fixtures/evidence-figure/build-and-install.toml");
+
+/// A repository root without a repo style.
+fn repo() -> tempfile::TempDir {
+    let directory = tempdir().unwrap();
+    fs::create_dir(directory.path().join(".git")).unwrap();
+    directory
+}
+
+fn write_style(root: &Path, theme: &str) {
+    fs::create_dir_all(root.join(".config")).unwrap();
+    fs::write(
+        root.join(".config/evidence-figure.toml"),
+        format!("[theme]\n{theme}"),
+    )
+    .unwrap();
+}
+
+#[test]
+fn keeps_the_default_bytes_of_comparison_and_match_figures() {
+    let directory = repo();
+    let root = directory.path();
+    for (stem, toml, golden) in DEFAULT_GOLDENS {
+        let (input, output) = (format!("{stem}.toml"), format!("{stem}.svg"));
+        fs::write(root.join(&input), toml).unwrap();
+        let result = run(root, &[&input, &output]);
+        assert!(result.status.success(), "{stem}: {result:?}");
+        assert_eq!(fs::read(root.join(&output)).unwrap(), golden, "{stem}");
+    }
+    assert!(run(root, &["check-dir", "."]).status.success());
+}
+
+// Every role gets its own color, so a role still drawn with a default shows up.
+const ALL_ROLES: &str = r##"paper = "#101010"
+ink = "#111111"
+muted = "#121212"
+border = "#131313"
+panel = "#141414"
+surface = "#151515"
+track = "#161616"
+rule = "#171717"
+neutral = "#181818"
+accent = "#191919"
+better = "#1a1a1a"
+worse = "#1b1b1b"
+unchanged = "#1c1c1c"
+working = "#1d1d1d"
+working_border = "#1e1e1e"
+persistent = "#1f1f1f"
+persistent_border = "#202020"
+font = "Repo Sans, sans-serif"
+frame_radius = 0
+panel_radius = 3
+box_radius = 2
+line_width = 3
+"##;
+
+const DEFAULT_COLORS: [&str; 17] = [
+    "#f8fafc", "#18283a", "#475569", "#94a3b8", "#f1f5f9", "#ffffff", "#e2e8f0", "#cbd5e1",
+    "#64748b", "#0369a1", "#075985", "#9a3412", "#334155", "#e4f4eb", "#6b9d83", "#e8eef6",
+    "#8298af",
+];
+
+fn assert_restyled(svg: &str, label: &str) {
+    for color in DEFAULT_COLORS {
+        assert!(!svg.contains(color), "{label} still draws {color}");
+    }
+    assert!(
+        !svg.contains("Hiragino") && svg.contains("font-family=\"Repo Sans, sans-serif\""),
+        "{label}"
+    );
+    assert!(
+        !svg.contains("rx=\"19\"") && !svg.contains("stroke-width=\"2\""),
+        "{label}"
+    );
+}
+
+#[test]
+fn a_repo_style_restyles_every_kind() {
+    let directory = repo();
+    let root = directory.path();
+    let figures = root.join("docs/assets");
+    fs::create_dir_all(&figures).unwrap();
+    write_style(root, ALL_ROLES);
+    let singles = DEFAULT_GOLDENS
+        .iter()
+        .map(|(stem, toml, _)| (*stem, (*toml).to_owned()))
+        .chain([
+            ("within", COMPARISON.to_owned()),
+            ("layout", LAYOUT.to_owned()),
+            (
+                "nested",
+                NESTED.replace("[theme]\nmode = \"light-dark\"\naccent = \"#9b229f\"\n", ""),
+            ),
+        ]);
+    for (stem, toml) in singles {
+        let input = figures.join(format!("{stem}.toml"));
+        fs::write(&input, toml).unwrap();
+        let result = run(&figures, &[&format!("{stem}.toml"), &format!("{stem}.svg")]);
+        assert!(result.status.success(), "{stem}: {result:?}");
+        assert_restyled(
+            &fs::read_to_string(figures.join(format!("{stem}.svg"))).unwrap(),
+            stem,
+        );
+    }
+    // The figure's own accent stays; every other role follows the repo.
+    fs::write(figures.join("hub.toml"), HUB).unwrap();
+    let result = run(root, &["render-pair", "docs/assets/hub.toml"]);
+    assert!(result.status.success(), "{result:?}");
+    let light = fs::read_to_string(figures.join("hub-light.svg")).unwrap();
+    assert_restyled(&light, "hub");
+    assert!(light.contains("#9b229f") && light.contains("#101010"));
+    assert!(run(root, &["check-dir", "docs/assets"]).status.success());
+}
+
+#[test]
+fn the_figure_theme_wins_over_the_repo_style() {
+    let directory = repo();
+    let root = directory.path();
+    write_style(
+        root,
+        "accent = \"#0369a1\"\npaper = \"#fefefe\"\n[theme.dark]\naccent = \"#7dd3fc\"\npaper = \"#000000\"\n",
+    );
+    fs::write(root.join("diagram.toml"), HUB).unwrap();
+    assert!(run(root, &["render-pair", "diagram.toml"]).status.success());
+    let light = fs::read_to_string(root.join("diagram-light.svg")).unwrap();
+    let dark = fs::read_to_string(root.join("diagram-dark.svg")).unwrap();
+    assert!(light.contains("fill: #fefefe") && light.contains(r##"fill="#9b229f""##));
+    // The repo's dark accent belongs to the repo's accent, not to the figure's.
+    assert!(dark.contains("fill: #000000") && dark.contains(r##"fill="#c37ac5""##));
+    assert!(!dark.contains("#7dd3fc"));
+
+    let repo_accent = HUB.replace("accent = \"#9b229f\"\n", "");
+    fs::write(root.join("diagram.toml"), repo_accent).unwrap();
+    assert!(run(root, &["render-pair", "diagram.toml"]).status.success());
+    let light = fs::read_to_string(root.join("diagram-light.svg")).unwrap();
+    let dark = fs::read_to_string(root.join("diagram-dark.svg")).unwrap();
+    assert!(light.contains(r##"fill="#0369a1""##) && dark.contains(r##"fill="#7dd3fc""##));
+
+    fs::write(
+        root.join("latency.toml"),
+        format!("{COMPARISON}\n[theme]\naccent = \"#222222\"\n"),
+    )
+    .unwrap();
+    assert!(run(root, &["latency.toml", "latency.svg"]).status.success());
+    let svg = fs::read_to_string(root.join("latency.svg")).unwrap();
+    assert!(svg.contains("#222222") && svg.contains("#fefefe") && !svg.contains("#0369a1"));
+}
+
+#[test]
+fn rejects_invalid_styles_without_writing() {
+    let directory = repo();
+    let root = directory.path();
+    fs::write(root.join("latency.toml"), COMPARISON).unwrap();
+    fs::write(root.join("latency.svg"), "existing output").unwrap();
+    for (style, figure, expected) in [
+        ("accent = \"#03a\"\n", "", "theme.accent"),
+        ("accent = \"blue\"\n", "", "theme.accent"),
+        ("shadow = \"#000000\"\n", "", "shadow"),
+        ("mode = \"light-dark\"\n", "", "mode"),
+        (
+            "[theme.dark]\ntrack = \"#000000\"\n",
+            "",
+            "theme.dark field track",
+        ),
+        ("font = \"x\\\" onload=\\\"y\"\n", "", "theme.font"),
+        ("line_width = 0\n", "", "theme.line_width"),
+        ("frame_radius = 41\n", "", "theme.frame_radius"),
+        ("", "[theme]\nink = \"#12345g\"\n", "theme.ink"),
+        ("", "[theme]\nglow = \"#000000\"\n", "glow"),
+        (
+            "",
+            "[theme]\nmode = \"light-dark\"\n",
+            "only for hub and nested",
+        ),
+    ] {
+        write_style(root, style);
+        fs::write(root.join("latency.toml"), format!("{COMPARISON}{figure}")).unwrap();
+        let result = run(root, &["latency.toml", "latency.svg"]);
+        assert_eq!(result.status.code(), Some(1), "{style}{figure}: {result:?}");
+        let error = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            error.contains("evidence_figure_invalid_input") && error.contains(expected),
+            "{error}"
+        );
+        if !style.is_empty() {
+            assert!(error.contains(".config/evidence-figure.toml"), "{error}");
+        }
+        assert_eq!(
+            fs::read(root.join("latency.svg")).unwrap(),
+            b"existing output"
+        );
+    }
+    fs::write(
+        root.join(".config/evidence-figure.toml"),
+        "theme = 1\nextra = 2\n",
+    )
+    .unwrap();
+    let result = run(root, &["latency.toml", "latency.svg"]);
+    assert!(String::from_utf8_lossy(&result.stderr).contains("unexpected style field extra"));
+}
+
+#[test]
+fn a_repo_style_change_makes_committed_figures_stale() {
+    let directory = repo();
+    let root = directory.path();
+    let figures = root.join("figures");
+    fs::create_dir(&figures).unwrap();
+    write_style(root, "accent = \"#0369a1\"\n");
+    fs::write(figures.join("latency.toml"), COMPARISON).unwrap();
+    fs::write(figures.join("diagram.toml"), HUB).unwrap();
+    assert!(
+        run(&figures, &["latency.toml", "latency.svg"])
+            .status
+            .success()
+    );
+    assert!(
+        run(&figures, &["render-pair", "diagram.toml"])
+            .status
+            .success()
+    );
+    assert!(run(root, &["check-dir", "figures"]).status.success());
+    let before = ["latency.svg", "diagram-light.svg", "diagram-dark.svg"]
+        .map(|name| fs::read(figures.join(name)).unwrap());
+
+    for theme in ["accent = \"#0f766e\"\n", "paper = \"#ffffff\"\n"] {
+        write_style(root, theme);
+        let checked = run(root, &["check-dir", "figures"]);
+        assert_eq!(checked.status.code(), Some(1), "{checked:?}");
+        assert!(String::from_utf8_lossy(&checked.stderr).contains("evidence_figure_stale"));
+        let after = ["latency.svg", "diagram-light.svg", "diagram-dark.svg"]
+            .map(|name| fs::read(figures.join(name)).unwrap());
+        assert_eq!(after, before);
+    }
+}

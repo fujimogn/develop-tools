@@ -1,0 +1,10 @@
+kind = "match"
+title = "陶都 v0.4.3 の版判定"
+subtitle = "候補 3e2021b5 と v0.4.2"
+conditions = "Fischer 10 秒＋100 ms/手、4 組×25 時帯"
+conditions_source = "docs/experiments/match/v043-strength-match.md:396-398"
+wins = 128
+losses = 69
+draws = 3
+counts_source = "docs/experiments/match/v043-strength-match.md:416"
+interval = { rate = "score_rate", level = 95, lower = 57.69, upper = 71.81, method = "25 時帯の名目 t 区間", source = "docs/experiments/match/v043-strength-match.md:416" }

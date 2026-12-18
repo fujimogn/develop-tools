@@ -1,0 +1,7 @@
+kind = "comparison-no-aa"
+title = "対局記録の保持"
+subtitle = "fake 棋譜 10,000 局・256 手"
+metric = "最大 RSS の中央値"
+unit = "KiB"
+before = { value = 233036, source = "docs/experiments/match/run-retention-after-ack.md:7-12" }
+after = { value = 16516, source = "docs/experiments/match/run-retention-after-ack.md:7-12" }

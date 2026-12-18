@@ -117,9 +117,11 @@ Set `DEVELOP_TEST_RAMDISK_TIMING` to a regular file outside the RAM disk to appe
 
 Run `evidence-figure <input.toml> <output.svg>` for a single SVG. Use `kind = "hub"` for a center, store, connection and two to four nodes. Use `kind = "nested"` for an outer role, a container and one to three children with a member and hook.
 
-For either topology kind, an optional `[theme]` table with `mode = "light-dark"` and `accent = "#RRGGBB"` selects pair output. Run `evidence-figure render-pair <input.toml>` to write `<stem>-light.svg` and `<stem>-dark.svg` beside the input.
+For either topology kind, `mode = "light-dark"` in `[theme]` selects pair output. Run `evidence-figure render-pair <input.toml>` to write `<stem>-light.svg` and `<stem>-dark.svg` beside the input.
 
-Run `evidence-figure check-dir <directory>` to compare committed outputs byte for byte without writing. The directory can mix single SVGs and theme pairs. Missing, stale, unclaimed, or conflicting outputs fail the check. Install the pinned CLI before entering an offline build or check.
+Every kind draws from named roles: colors such as `paper`, `ink`, `accent` and `worse`, plus `font`, `frame_radius`, `panel_radius`, `box_radius` and `line_width`. Set them once in the `[theme]` of `.config/evidence-figure.toml` at the repository root, or in a figure's `[theme]`, which wins. `[theme.dark]` sets dark outputs. An unknown role fails and lists the valid ones. <!-- path-ok: 利用する repo の path -->
+
+Run `evidence-figure check-dir <directory>` to compare committed outputs byte for byte without writing. The directory can mix single SVGs and theme pairs. Missing, stale, unclaimed, or conflicting outputs fail the check. Changing the repository style makes affected figures stale. Install the pinned CLI before entering an offline build or check.
 
 ## Compare TypeScript diagnostics
 

@@ -1,14 +1,14 @@
 use std::fmt::Write as _;
 use toml::de::{DeArray, DeTable, DeValue};
 
-use super::{INVALID, allowed_fields, field, field_text, named_table, short_text};
+use super::style::{Role, Style};
+use super::{INVALID, allowed_fields, field, field_text, short_text};
 
 pub(super) struct Topology {
     title: String,
     subtitle: String,
     description: String,
     caption: String,
-    accent: Option<Accent>,
     diagram: Diagram,
 }
 
@@ -38,37 +38,6 @@ struct Pane {
     name: String,
     member: String,
     hook: String,
-}
-
-struct Accent([u8; 3]);
-
-impl Accent {
-    fn parse(table: &DeTable<'_>) -> Result<Self, String> {
-        allowed_fields(table, "theme", &["mode", "accent"])?;
-        if field(table, "mode").and_then(DeValue::as_str) != Some("light-dark") {
-            return Err(format!("{INVALID}: theme.mode must be light-dark"));
-        }
-        let digits = field(table, "accent")
-            .and_then(DeValue::as_str)
-            .and_then(|value| value.strip_prefix('#'))
-            .filter(|value| value.len() == 6 && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
-            .ok_or_else(|| format!("{INVALID}: theme.accent must be #RRGGBB"))?;
-        let color = u32::from_str_radix(digits, 16).expect("validated 6-digit hex");
-        let [_, red, green, blue] = color.to_be_bytes();
-        Ok(Self([red, green, blue]))
-    }
-
-    fn color(&self, dark: bool) -> String {
-        let [red, green, blue] = self.0.map(|channel| {
-            if dark {
-                let channel = u16::from(channel);
-                (channel + (255 - channel) * 2 / 5) as u8
-            } else {
-                channel
-            }
-        });
-        format!("#{red:02x}{green:02x}{blue:02x}")
-    }
 }
 
 fn entries<'a, 'i>(
@@ -161,35 +130,27 @@ impl Topology {
             _ => unreachable!("only topology kinds are handled here"),
         };
         allowed_fields(table, kind, &keys)?;
-        let accent = table
-            .contains_key("theme")
-            .then(|| named_table(table, "theme").and_then(Accent::parse))
-            .transpose()?;
         Ok(Self {
             title: field_text(table, "title", 28)?,
             subtitle: field_text(table, "subtitle", 46)?,
             description: field_text(table, "description", 220)?,
             caption: field_text(table, "caption", 60)?,
-            accent,
             diagram,
         })
     }
 
-    pub(super) fn has_pair(&self) -> bool {
-        self.accent.is_some()
-    }
-
-    pub(super) fn render(&self, dark: bool) -> String {
-        let (paper, ink, panel, muted, border) = if dark {
-            ("#18101d", "#f4e9f5", "#2b1d32", "#d4bed3", "#986794")
-        } else {
-            ("#fcf8fc", "#2b1730", "#f7edf6", "#604964", "#b877b5")
-        };
-        let accent = self
-            .accent
-            .as_ref()
-            .unwrap_or(&Accent([57, 101, 155]))
-            .color(dark);
+    pub(super) fn render(&self, style: &Style, dark: bool) -> String {
+        let [paper, ink, panel, muted, border, accent] = [
+            Role::Paper,
+            Role::Ink,
+            Role::Panel,
+            Role::Muted,
+            Role::Border,
+            Role::Accent,
+        ]
+        .map(|role| style.color(role, dark));
+        let (frame_radius, line, font) = (style.frame_radius(), style.line_width(), style.font());
+        let radius = style.box_radius();
         let Self {
             title,
             subtitle,
@@ -206,12 +167,12 @@ impl Topology {
 <style>
 .frame {{ fill: {paper}; stroke: {border}; }}
 .panel {{ fill: {panel}; stroke: {border}; }}
-.line {{ fill: none; stroke: {ink}; stroke-width: 2; }}
+.line {{ fill: none; stroke: {ink}; stroke-width: {line}; }}
 .return {{ stroke-dasharray: 6 4; }}
 .muted {{ fill: {muted}; }}
 </style>
-<g font-family="system-ui, sans-serif" font-size="16" fill="{ink}">
-<rect class="frame" x="1" y="1" width="958" height="502" rx="19" stroke-width="2"/>
+<g font-family="{font}" font-size="16" fill="{ink}">
+<rect class="frame" x="1" y="1" width="958" height="502" rx="{frame_radius}" stroke-width="{line}"/>
 <rect id="heading-accent" x="32" y="28" width="6" height="53" rx="3" fill="{accent}"/>
 <text x="52" y="49" font-size="26" font-weight="700">{title}</text>
 <text class="muted" x="52" y="76">{subtitle}</text>
@@ -224,7 +185,7 @@ impl Topology {
                 connection,
                 nodes,
             } => {
-                hub(&mut svg, center, store, connection, nodes);
+                hub(&mut svg, radius, center, store, connection, nodes);
             }
             Diagram::Nested {
                 outer,
@@ -233,7 +194,15 @@ impl Topology {
                 return_label,
                 children,
             } => {
-                nested(&mut svg, outer, container, summary, return_label, children);
+                nested(
+                    &mut svg,
+                    radius,
+                    outer,
+                    container,
+                    summary,
+                    return_label,
+                    children,
+                );
             }
         }
         writeln!(
@@ -245,10 +214,19 @@ impl Topology {
     }
 }
 
-fn rect(svg: &mut String, class: &str, x: usize, y: usize, width: usize, height: usize) {
+#[allow(clippy::too_many_arguments)]
+fn rect(
+    svg: &mut String,
+    radius: u8,
+    class: &str,
+    x: usize,
+    y: usize,
+    width: usize,
+    height: usize,
+) {
     writeln!(
         svg,
-        r#"<rect class="{class}" x="{x}" y="{y}" width="{width}" height="{height}" rx="8"/>"#
+        r#"<rect class="{class}" x="{x}" y="{y}" width="{width}" height="{height}" rx="{radius}"/>"#
     )
     .expect("writing to a string");
 }
@@ -261,10 +239,10 @@ fn text(svg: &mut String, x: usize, y: usize, value: &str) {
     .expect("writing to a string");
 }
 
-fn hub(svg: &mut String, center: &str, store: &str, connection: &str, nodes: &[Node]) {
-    rect(svg, "panel", 260, 104, 440, 85);
+fn hub(svg: &mut String, radius: u8, center: &str, store: &str, connection: &str, nodes: &[Node]) {
+    rect(svg, radius, "panel", 260, 104, 440, 85);
     text(svg, 480, 134, center);
-    rect(svg, "frame", 278, 146, 404, 31);
+    rect(svg, radius, "frame", 278, 146, 404, 31);
     text(svg, 480, 167, store);
 
     let width = (896 - 16 * (nodes.len() - 1)) / nodes.len();
@@ -276,45 +254,46 @@ fn hub(svg: &mut String, center: &str, store: &str, connection: &str, nodes: &[N
             r##"<path class="line" d="M480 189V234H{middle}V269" marker-end="url(#arrow)"/>"##
         )
         .expect("writing to a string");
-        rect(svg, "panel", x, 272, width, 144);
+        rect(svg, radius, "panel", x, 272, width, 144);
         text(svg, middle, 299, &node.name);
         text(svg, middle, 324, &node.role);
         for (index, member) in node.members.iter().enumerate() {
             let y = 335 + index * 34;
-            rect(svg, "frame", x + 12, y, width - 24, 29);
+            rect(svg, radius, "frame", x + 12, y, width - 24, 29);
             text(svg, middle, y + 20, member);
         }
     }
-    rect(svg, "frame", 270, 208, 420, 30);
+    rect(svg, radius, "frame", 270, 208, 420, 30);
     text(svg, 480, 229, connection);
 }
 
 fn nested(
     svg: &mut String,
+    radius: u8,
     outer: &str,
     container: &str,
     summary: &str,
     return_label: &str,
     children: &[Pane],
 ) {
-    rect(svg, "panel", 32, 104, 896, 339);
-    rect(svg, "frame", 56, 120, 800, 58);
+    rect(svg, radius, "panel", 32, 104, 896, 339);
+    rect(svg, radius, "frame", 56, 120, 800, 58);
     text(svg, 456, 144, outer);
     text(svg, 456, 166, summary);
     svg.push_str(
         r##"<path class="line" d="M456 178V216" marker-end="url(#arrow)"/>
 "##,
     );
-    rect(svg, "frame", 56, 219, 800, 172);
+    rect(svg, radius, "frame", 56, 219, 800, 172);
     text(svg, 456, 246, container);
 
     let width = (760 - 16 * (children.len() - 1)) / children.len();
     for (index, child) in children.iter().enumerate() {
         let x = 76 + index * (width + 16);
         let middle = x + width / 2;
-        rect(svg, "panel", x, 261, width, 116);
+        rect(svg, radius, "panel", x, 261, width, 116);
         text(svg, middle, 286, &child.name);
-        rect(svg, "frame", x + 12, 297, width - 24, 66);
+        rect(svg, radius, "frame", x + 12, 297, width - 24, 66);
         text(svg, middle, 322, &child.member);
         text(svg, middle, 349, &child.hook);
         writeln!(svg, r#"<path class="line return" d="M{middle} 356V411"/>"#)
@@ -326,6 +305,6 @@ fn nested(
         r##"<path class="line return" d="M{first} 411H896V149H859" marker-end="url(#arrow)"/>"##
     )
     .expect("writing to a string");
-    rect(svg, "frame", 252, 397, 408, 29);
+    rect(svg, radius, "frame", 252, 397, 408, 29);
     text(svg, 456, 418, return_label);
 }

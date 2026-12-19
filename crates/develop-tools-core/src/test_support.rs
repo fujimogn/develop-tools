@@ -5,7 +5,6 @@
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
-use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -40,12 +39,7 @@ pub fn build_placed_executables(
     fs::create_dir_all(dest_dir).expect("成果物の置き場");
     // 手放しは file を閉じたとき（この関数の終わりか process の終了）。
     let lock = File::create(dest_dir.join(".lock")).expect("成果物の lock");
-    assert_eq!(
-        unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) },
-        0,
-        "成果物の lock を取れない: {}",
-        std::io::Error::last_os_error()
-    );
+    lock.lock().expect("成果物の lock を取れない");
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let mut command = Command::new(cargo);
     command

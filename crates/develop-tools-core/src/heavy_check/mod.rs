@@ -1,5 +1,7 @@
 //! Shared heavy-check admission core. No production path/skip environment overrides.
+#[cfg(unix)]
 mod config;
+#[cfg(unix)]
 pub mod state;
 
 use std::time::{Duration, Instant};
@@ -47,33 +49,55 @@ impl Clock for MonotonicClock {
         supervisor::poll_child_exit(fd, Some(duration))
     }
 }
+#[cfg(unix)]
 pub mod queue;
 
+#[cfg(unix)]
 pub mod supervisor;
 
+#[cfg(unix)]
 pub mod inherited;
 
+#[cfg(unix)]
 mod status;
+#[cfg(unix)]
 pub mod terminal;
+#[cfg(unix)]
 mod wait_log;
 
+#[cfg(unix)]
 pub mod events;
 
+#[cfg(unix)]
 use config::Admission;
+#[cfg(unix)]
 use events::Events;
+#[cfg(unix)]
 use inherited::InheritedSlot;
+#[cfg(unix)]
 use queue::Ticket;
+#[cfg(unix)]
 use serde_json::{Value, json};
+#[cfg(unix)]
 use state::{AccountSource, FilesystemHooks, Scope, StateLayout};
+#[cfg(unix)]
 use std::ffi::OsString;
+#[cfg(unix)]
 use std::io::{self, Read, Write};
+#[cfg(unix)]
 use std::os::fd::{AsRawFd, FromRawFd};
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
+#[cfg(unix)]
 use std::os::unix::process::{CommandExt, ExitStatusExt};
+#[cfg(unix)]
 use std::process::Command;
+#[cfg(unix)]
 use supervisor::{Family, SlotSender, Supervision};
 
+#[cfg(unix)]
 const HEARTBEAT: Duration = Duration::from_secs(30);
+#[cfg(unix)]
 const RESULT_FD_ENV: &str = "DEVELOP_HEAVY_CHECK_RESULT_FD";
 
 /// Shared production/fixture entry. Only account/filesystem/clock are injectable;
@@ -81,11 +105,13 @@ const RESULT_FD_ENV: &str = "DEVELOP_HEAVY_CHECK_RESULT_FD";
 /// This machine's `run-test-ramdisk` budget overrides (MiB, volumes) from the
 /// account's heavy-check-slot.json. A missing file gives none.
 #[cfg(any(target_os = "macos", test))]
+#[cfg(unix)]
 pub(crate) fn test_ramdisk_overrides() -> io::Result<(Option<u64>, Option<u64>)> {
     let admission = Admission::load(&Admission::path(&state::OsAccount)?, false)?;
     Ok((admission.test_ramdisk_mib, admission.test_ramdisk_volumes))
 }
 
+#[cfg(unix)]
 pub fn run(
     args: Vec<OsString>,
     source: &impl AccountSource,
@@ -275,6 +301,7 @@ pub fn run(
     })
 }
 
+#[cfg(unix)]
 fn retain_until_stopped(family: &mut Family, clock: &dyn Clock) -> i32 {
     match family.wait(clock, Duration::from_secs(5)) {
         Ok(code) => code,
@@ -289,6 +316,7 @@ fn retain_until_stopped(family: &mut Family, clock: &dyn Clock) -> i32 {
         }
     }
 }
+#[cfg(unix)]
 fn unavailable(
     events: &Events,
     clock: &dyn Clock,
@@ -306,12 +334,14 @@ fn unavailable(
     );
 }
 
+#[cfg(unix)]
 struct Reentry {
     slot: InheritedSlot,
     admission: Admission,
     context: &'static str,
 }
 
+#[cfg(unix)]
 fn verified_reentry(
     source: &impl AccountSource,
     hooks: &impl FilesystemHooks,
@@ -357,12 +387,14 @@ fn verified_reentry(
     }))
 }
 
+#[cfg(unix)]
 fn rejected_inheritance(reason: impl std::fmt::Display) -> io::Error {
     eprintln!("run-heavy-check: rejected inherited slot: {reason}");
     io::Error::other("inherited heavy-check slot rejected")
 }
 
 #[allow(clippy::too_many_arguments)]
+#[cfg(unix)]
 fn worker(
     args: &[OsString],
     source: &impl AccountSource,
@@ -549,6 +581,7 @@ fn worker(
     Ok(result)
 }
 
+#[cfg(unix)]
 fn monotonic_ms() -> u128 {
     let mut value: libc::timespec = unsafe { std::mem::zeroed() };
     assert_eq!(

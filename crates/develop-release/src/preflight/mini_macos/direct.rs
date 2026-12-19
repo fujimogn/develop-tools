@@ -83,7 +83,7 @@ fn sweep_sha(directory: &Path, repo: &str, sha: &str, now: SystemTime) -> io::Re
                 && record.sha == sha
                 && record.attempt_id == Some(id)
                 && record.github_run.is_none()
-                && record.runner == "mini"
+                && !record.runner.is_empty()
         }) {
             expired.push(id);
         }

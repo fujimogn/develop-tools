@@ -16,6 +16,6 @@
 <rect x="32" y="221" width="656.00" height="14" rx="7" fill="#0369a1"/>
 <path d="M32 264H688" stroke="#cbd5e1"/>
 <text x="32" y="297" font-size="22" font-weight="700" fill="#9a3412">Latency 増加（A/A 幅超）</text>
-<text x="32" y="325" font-size="15" fill="#475569">A/A 最大絶対対差 0.1 ms</text>
+<text x="32" y="325" font-size="15" fill="#475569">A/A 絶対差 0.1 ms</text>
 </g>
 </svg>

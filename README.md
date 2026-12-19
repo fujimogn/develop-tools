@@ -117,7 +117,7 @@ Set `DEVELOP_TEST_RAMDISK_TIMING` to a regular file outside the RAM disk to appe
 
 Run `evidence-figure <input.toml> <output.svg>` for a single SVG. Use `kind = "hub"` for a center, store, connection and two to four nodes. Use `kind = "nested"` for an outer role, a container and one to three children with a member and hook.
 
-For either topology kind, `mode = "light-dark"` in `[theme]` selects pair output. Run `evidence-figure render-pair <input.toml>` to write `<stem>-light.svg` and `<stem>-dark.svg` beside the input.
+For every kind except `layout`, `mode = "light-dark"` in `[theme]` selects pair output; a comparison draws its dark colors from the same dark palette as the topologies. A top-level `locale = "ja"` (default) or `"en"` sets the language of the fixed labels such as "Before" and "After"; text you write in the TOML is never translated. Run `evidence-figure render-pair <input.toml>` to write `<stem>-light.svg` and `<stem>-dark.svg` beside the input.
 
 Every kind draws from named roles: colors such as `paper`, `ink`, `accent` and `worse`, plus `font`, `frame_radius`, `panel_radius`, `box_radius` and `line_width`. Set them once in the `[theme]` of `.config/evidence-figure.toml` at the repository root, or in a figure's `[theme]`, which wins. `[theme.dark]` sets dark outputs. An unknown role fails and lists the valid ones. <!-- path-ok: 利用する repo の path -->
 

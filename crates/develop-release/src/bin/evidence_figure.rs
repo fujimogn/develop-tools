@@ -7,11 +7,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use toml::Spanned;
 use toml::de::{DeTable, DeValue};
 
+#[path = "evidence_figure/locale.rs"]
+mod locale;
 #[path = "evidence_figure/style.rs"]
 mod style;
 #[path = "evidence_figure/topology.rs"]
 mod topology;
 
+use locale::Locale;
 use style::{Role, Style};
 
 const USAGE: &str =
@@ -305,6 +308,7 @@ fn render(input: &str, source: &Path) -> Result<Rendered, String> {
     let parsed = DeTable::parse(input).map_err(|error| format!("{INVALID}: {error}"))?;
     let table = parsed.get_ref();
     let kind = field(table, "kind").and_then(DeValue::as_str);
+    let locale = Locale::parse(table)?;
     let (style, pair) = Style::resolve(source, table)?;
     if let Some(kind @ ("hub" | "nested")) = kind {
         let topology = topology::Topology::parse(table, kind)?;
@@ -317,26 +321,58 @@ fn render(input: &str, source: &Path) -> Result<Rendered, String> {
             Rendered::Single(topology.render(&style, false))
         });
     }
-    if pair {
+    if pair && kind == Some("layout") {
         return Err(format!(
-            "{INVALID}: theme.mode = light-dark is available only for hub and nested"
+            "{INVALID}: theme.mode = light-dark is not available for layout"
         ));
     }
     let title = field_text(table, "title", 26)?;
     let subtitle = field_text(table, "subtitle", 40)?;
-    let style = &style;
-    match kind {
-        Some("comparison") => render_comparison(input, table, title, subtitle, style),
-        Some("comparison-no-aa") => {
-            render_comparison_without_aa(input, table, title, subtitle, style)
+    let draw = |dark: bool| {
+        let cv = Canvas {
+            style: &style,
+            dark,
+            locale,
+        };
+        match kind {
+            Some("comparison") => render_comparison(input, table, &title, &subtitle, &cv),
+            Some("comparison-no-aa") => {
+                render_comparison_without_aa(input, table, &title, &subtitle, &cv)
+            }
+            Some("match") => render_match(input, table, &title, &subtitle, &cv),
+            Some("layout") => render_layout(table, &title, &subtitle, &cv),
+            _ => Err(format!(
+                "{INVALID}: kind must be comparison, comparison-no-aa, match, layout, hub or nested"
+            )),
         }
-        Some("match") => render_match(input, table, title, subtitle, style),
-        Some("layout") => render_layout(table, title, subtitle, style),
-        _ => Err(format!(
-            "{INVALID}: kind must be comparison, comparison-no-aa, match, layout, hub or nested"
-        )),
+    };
+    if pair {
+        Ok(Rendered::Pair([draw(false)?, draw(true)?]))
+    } else {
+        draw(false).map(Rendered::Single)
     }
-    .map(Rendered::Single)
+}
+
+/// What a non-topology figure draws with: the resolved style, the theme being
+/// drawn, and the language of the fixed labels.
+struct Canvas<'a> {
+    style: &'a Style,
+    dark: bool,
+    locale: Locale,
+}
+
+impl Canvas<'_> {
+    fn color(&self, role: Role) -> String {
+        self.style.color(role, self.dark)
+    }
+}
+
+impl std::ops::Deref for Canvas<'_> {
+    type Target = Style;
+
+    fn deref(&self) -> &Style {
+        self.style
+    }
 }
 
 // Size the text conservatively in half-em units for the Japanese font fallback.
@@ -501,10 +537,10 @@ fn display_source(table: &DeTable<'_>, key: &str, label: &str) -> Result<String,
     short_text(evidence_source(table, key, label)?, label, 48)
 }
 
-fn start_svg(height: u32, title: &str, subtitle: &str, style: &Style) -> String {
+fn start_svg(height: u32, title: &str, subtitle: &str, cv: &Canvas) -> String {
     let [paper, border, ink, muted] =
-        [Role::Paper, Role::Border, Role::Ink, Role::Muted].map(|role| style.light(role));
-    let (radius, line, font) = (style.frame_radius(), style.line_width(), style.font());
+        [Role::Paper, Role::Border, Role::Ink, Role::Muted].map(|role| cv.color(role));
+    let (radius, line, font) = (cv.frame_radius(), cv.line_width(), cv.font());
     format!(
         r##"<svg xmlns="http://www.w3.org/2000/svg" width="720" height="{height}" viewBox="0 0 720 {height}" role="img" aria-labelledby="title description">
 <title id="title">{title}</title>
@@ -518,9 +554,15 @@ fn start_svg(height: u32, title: &str, subtitle: &str, style: &Style) -> String 
     )
 }
 
-fn improvement_label(summary: &str, metric: &str, before: i128, after: i128) -> String {
+fn improvement_label(
+    locale: Locale,
+    summary: &str,
+    metric: &str,
+    before: i128,
+    after: i128,
+) -> String {
     if summary == "speedup" && after > 0 {
-        format!("約 {:.2} 倍高速", before as f64 / after as f64)
+        locale.faster(before as f64 / after as f64)
     } else {
         format!(
             "{metric} −{:.2}%",
@@ -536,9 +578,9 @@ fn bar_width(value: i128, largest: i128) -> f64 {
 fn render_comparison(
     input: &str,
     table: &DeTable<'_>,
-    title: String,
-    subtitle: String,
-    style: &Style,
+    title: &str,
+    subtitle: &str,
+    cv: &Canvas,
 ) -> Result<String, String> {
     let metric = field_text(table, "metric", 28)?;
     let unit = field_text(table, "unit", 8)?;
@@ -586,39 +628,38 @@ fn render_comparison(
         .iter()
         .all(|&delta| -aa_units <= delta && delta <= aa_units)
     {
-        ("差は A/A 幅内".to_owned(), Role::Unchanged)
+        (cv.locale.within_aa(), Role::Unchanged)
     } else if paired.iter().all(|&delta| delta > aa_units) && difference > 0 {
         (
-            improvement_label(summary, &metric, before_units, after_units),
+            improvement_label(cv.locale, summary, &metric, before_units, after_units),
             Role::Better,
         )
     } else if paired.iter().all(|&delta| delta < -aa_units) && difference < 0 {
-        (format!("{metric} 増加（A/A 幅超）"), Role::Worse)
+        (cv.locale.increased(&metric), Role::Worse)
     } else {
-        (
-            "A/A 幅を超える差は両順で確認できず".to_owned(),
-            Role::Unchanged,
-        )
+        (cv.locale.not_confirmed(), Role::Unchanged)
     };
-    let color = style.light(color);
-    let [rule, muted] = [Role::Rule, Role::Muted].map(|role| style.light(role));
-    let mut svg = start_svg(348, &title, &subtitle, style);
+    let color = cv.color(color);
+    let aa_label = cv.locale.aa_max(&aa, &unit);
+    let [rule, muted] = [Role::Rule, Role::Muted].map(|role| cv.color(role));
+    let mut svg = start_svg(348, title, subtitle, cv);
+    let heading = cv.locale.lower_is_better(&metric);
     writeln!(
         svg,
-        r##"<text x="32" y="111" font-size="16" font-weight="600">{metric}・短いほど優秀</text>"##
+        r##"<text x="32" y="111" font-size="16" font-weight="600">{heading}</text>"##
     )
     .unwrap();
     write_comparison_bars(
         &mut svg,
         &unit,
         [(before, before_units), (after, after_units)],
-        style,
+        cv,
     );
     writeln!(
         svg,
         r##"<path d="M32 264H688" stroke="{rule}"/>
 <text x="32" y="297" font-size="22" font-weight="700" fill="{color}">{conclusion}</text>
-<text x="32" y="325" font-size="15" fill="{muted}">A/A 最大絶対対差 {aa} {unit}</text>"##
+<text x="32" y="325" font-size="15" fill="{muted}">{aa_label}</text>"##
     )
     .unwrap();
     Ok(finish(svg))
@@ -628,16 +669,16 @@ fn write_comparison_bars(
     svg: &mut String,
     unit: &str,
     [(before, before_units), (after, after_units)]: [(Decimal, i128); 2],
-    style: &Style,
+    cv: &Canvas,
 ) {
     let largest = before_units.max(after_units).max(1);
-    let track = style.light(Role::Track);
+    let track = cv.color(Role::Track);
     for (label, value, units, color, y) in [
-        ("変更前", before, before_units, Role::Neutral, 151),
-        ("変更後", after, after_units, Role::Accent, 211),
+        (cv.locale.before(), before, before_units, Role::Neutral, 151),
+        (cv.locale.after(), after, after_units, Role::Accent, 211),
     ] {
         let width = bar_width(units, largest);
-        let color = style.light(color);
+        let color = cv.color(color);
         writeln!(
             svg,
             r##"<text x="32" y="{y}" font-size="16" font-weight="600">{label}</text>
@@ -673,15 +714,15 @@ fn named_table<'a, 'i>(table: &'a DeTable<'i>, key: &str) -> Result<&'a DeTable<
 fn render_comparison_without_aa(
     input: &str,
     table: &DeTable<'_>,
-    title: String,
-    subtitle: String,
-    style: &Style,
+    title: &str,
+    subtitle: &str,
+    cv: &Canvas,
 ) -> Result<String, String> {
     allowed_fields(
         table,
         "comparison-no-aa",
         &[
-            "kind", "title", "subtitle", "metric", "unit", "before", "after", "theme",
+            "kind", "locale", "title", "subtitle", "metric", "unit", "before", "after", "theme",
         ],
     )?;
     let metric = field_text(table, "metric", 28)?;
@@ -705,8 +746,11 @@ fn render_comparison_without_aa(
         })
     };
 
-    let [rule, muted] = [Role::Rule, Role::Muted].map(|role| style.light(role));
-    let mut svg = start_svg(363, &title, &subtitle, style);
+    let [rule, muted] = [Role::Rule, Role::Muted].map(|role| cv.color(role));
+    let missing = cv.locale.aa_missing();
+    let before_label = cv.locale.before_source(&before_source);
+    let after_label = cv.locale.after_source(&after_source);
+    let mut svg = start_svg(363, title, subtitle, cv);
     writeln!(
         svg,
         r#"<text x="32" y="111" font-size="16" font-weight="600">{metric}</text>"#
@@ -719,15 +763,16 @@ fn render_comparison_without_aa(
             (before, units(before, "before")?),
             (after, units(after, "after")?),
         ],
-        style,
+        cv,
     );
     writeln!(
         svg,
         r##"<path d="M32 254H688" stroke="{rule}"/>
-<text x="32" y="283" font-size="18" font-weight="700">A/A の幅は未採取。差の大きさは判定していない</text>
-<text x="32" y="315" font-size="12" fill="{muted}">変更前の出典：{before_source}</text>
-<text x="32" y="337" font-size="12" fill="{muted}">変更後の出典：{after_source}</text>"##
-    ).unwrap();
+<text x="32" y="283" font-size="18" font-weight="700">{missing}</text>
+<text x="32" y="315" font-size="12" fill="{muted}">{before_label}</text>
+<text x="32" y="337" font-size="12" fill="{muted}">{after_label}</text>"##
+    )
+    .unwrap();
     Ok(finish(svg))
 }
 
@@ -741,15 +786,19 @@ fn count_games(table: &DeTable<'_>, key: &str) -> Result<i128, String> {
         .ok_or_else(|| format!("{INVALID}: {key} must be a nonnegative decimal integer"))
 }
 
-fn confidence_interval(input: &str, table: &DeTable<'_>) -> Result<[String; 4], String> {
+fn confidence_interval(
+    input: &str,
+    table: &DeTable<'_>,
+    locale: Locale,
+) -> Result<[String; 4], String> {
     allowed_fields(
         table,
         "interval",
         &["rate", "level", "lower", "upper", "method", "source"],
     )?;
     let label = match field(table, "rate").and_then(DeValue::as_str) {
-        Some("win_rate") => "勝率",
-        Some("score_rate") => "得点率",
+        Some("win_rate") => locale.win_rate(),
+        Some("score_rate") => locale.score_rate(),
         _ => {
             return Err(format!(
                 "{INVALID}: interval.rate must be win_rate or score_rate"
@@ -788,38 +837,39 @@ fn confidence_interval(input: &str, table: &DeTable<'_>) -> Result<[String; 4], 
     let method = field_text(table, "method", 38)?;
     let source = display_source(table, "source", "interval.source")?;
     Ok([
-        format!("{label} {level}% 信頼区間"),
-        format!("{lower}% 〜 {upper}%"),
-        format!("区間の方法：{method}"),
-        format!("区間の出典：{source}"),
+        locale.interval_title(label, &level),
+        locale.interval_range(&lower, &upper),
+        locale.interval_method(&method),
+        locale.interval_source(&source),
     ])
 }
 
-fn registered_verdict(table: &DeTable<'_>) -> Result<[String; 4], String> {
+fn registered_verdict(table: &DeTable<'_>, locale: Locale) -> Result<[String; 4], String> {
     allowed_fields(table, "verdict", &["value", "protocol_source", "source"])?;
     let value = field_text(table, "value", 30)?;
     let protocol = display_source(table, "protocol_source", "verdict.protocol_source")?;
     let source = display_source(table, "source", "verdict.source")?;
     Ok([
-        "事前登録判定".to_owned(),
-        format!("判定結果：{value}"),
-        format!("事前登録の出典：{protocol}"),
-        format!("判定結果の出典：{source}"),
+        locale.verdict_title(),
+        locale.verdict_result(&value),
+        locale.protocol_source(&protocol),
+        locale.verdict_source(&source),
     ])
 }
 
 fn render_match(
     input: &str,
     table: &DeTable<'_>,
-    title: String,
-    subtitle: String,
-    style: &Style,
+    title: &str,
+    subtitle: &str,
+    cv: &Canvas,
 ) -> Result<String, String> {
     allowed_fields(
         table,
         "match",
         &[
             "kind",
+            "locale",
             "title",
             "subtitle",
             "conditions",
@@ -845,8 +895,10 @@ fn render_match(
     }
     let [summary, detail, method_or_protocol, source] =
         match (field(table, "interval"), field(table, "verdict")) {
-            (Some(_), None) => confidence_interval(input, named_table(table, "interval")?)?,
-            (None, Some(_)) => registered_verdict(named_table(table, "verdict")?)?,
+            (Some(_), None) => {
+                confidence_interval(input, named_table(table, "interval")?, cv.locale)?
+            }
+            (None, Some(_)) => registered_verdict(named_table(table, "verdict")?, cv.locale)?,
             _ => {
                 return Err(format!(
                     "{INVALID}: match requires exactly one of interval or verdict"
@@ -855,25 +907,31 @@ fn render_match(
         };
 
     let rate = (wins * 10_000 + games / 2) / games;
-    let [rule, muted, track] = [Role::Rule, Role::Muted, Role::Track].map(|role| style.light(role));
-    let mut svg = start_svg(450, &title, &subtitle, style);
+    let [rule, muted, track] = [Role::Rule, Role::Muted, Role::Track].map(|role| cv.color(role));
+    let conditions_label = cv.locale.conditions_source(&conditions_source);
+    let headline = cv.locale.headline_rate(rate / 100, rate % 100);
+    let games_label = cv.locale.games(games);
+    let counts_label = cv.locale.counts_source(&counts_source);
+    let mut svg = start_svg(450, title, subtitle, cv);
     writeln!(
         svg,
         r##"<text x="32" y="108" font-size="16">{conditions}</text>
-<text x="32" y="129" font-size="12" fill="{muted}">条件の出典：{conditions_source}</text>
-<text x="32" y="164" font-size="22" font-weight="700">勝率 {}.{:02}%</text>
-<text x="688" y="164" text-anchor="end" font-size="16">{games} 局</text>"##,
-        rate / 100,
-        rate % 100
+<text x="32" y="129" font-size="12" fill="{muted}">{conditions_label}</text>
+<text x="32" y="164" font-size="22" font-weight="700">{headline}</text>
+<text x="688" y="164" text-anchor="end" font-size="16">{games_label}</text>"##
     )
     .unwrap();
-    for (label, count, color, y) in [
-        ("勝", wins, Role::Accent, 193),
-        ("敗", losses, Role::Worse, 227),
-        ("分", draws, Role::Neutral, 261),
-    ] {
+    for (index, (count, color, y)) in [
+        (wins, Role::Accent, 193),
+        (losses, Role::Worse, 227),
+        (draws, Role::Neutral, 261),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let label = cv.locale.outcome(index);
         let width = bar_width(count, games);
-        let color = style.light(color);
+        let color = cv.color(color);
         writeln!(
             svg,
             r##"<text x="32" y="{y}" font-size="15">{count} {label}</text>
@@ -884,20 +942,24 @@ fn render_match(
         )
         .unwrap();
     }
-    writeln!(svg, r##"<text x="32" y="300" font-size="12" fill="{muted}">局数・勝率の出典：{counts_source}</text>
+    writeln!(
+        svg,
+        r##"<text x="32" y="300" font-size="12" fill="{muted}">{counts_label}</text>
 <path d="M32 317H688" stroke="{rule}"/>
 <text x="32" y="347" font-size="18" font-weight="700">{summary}</text>
 <text x="32" y="374" font-size="15">{detail}</text>
 <text x="32" y="399" font-size="12" fill="{muted}">{method_or_protocol}</text>
-<text x="32" y="422" font-size="12" fill="{muted}">{source}</text>"##).unwrap();
+<text x="32" y="422" font-size="12" fill="{muted}">{source}</text>"##
+    )
+    .unwrap();
     Ok(finish(svg))
 }
 
 fn render_layout(
     table: &DeTable<'_>,
-    title: String,
-    subtitle: String,
-    style: &Style,
+    title: &str,
+    subtitle: &str,
+    cv: &Canvas,
 ) -> Result<String, String> {
     let caption = field_text(table, "caption", 48)?;
     let regions = field(table, "regions")
@@ -938,18 +1000,17 @@ fn render_layout(
         .max()
         .unwrap_or(1) as u32;
     let region_height = 60 + rows * 50;
-    let mut svg = start_svg(162 + region_height, &title, &subtitle, style);
+    let mut svg = start_svg(162 + region_height, title, subtitle, cv);
     let link_y = 101 + region_height / 2;
     let [neutral, surface, muted] =
-        [Role::Neutral, Role::Surface, Role::Muted].map(|role| style.light(role));
-    let (line, panel_radius, box_radius) =
-        (style.line_width(), style.panel_radius(), style.box_radius());
+        [Role::Neutral, Role::Surface, Role::Muted].map(|role| cv.color(role));
+    let (line, panel_radius, box_radius) = (cv.line_width(), cv.panel_radius(), cv.box_radius());
     writeln!(svg, r##"<path d="M340 {link_y}H380" stroke="{neutral}" stroke-width="{line}" stroke-dasharray="5 4"/>"##).unwrap();
     for ((name, labels), (x, fill, border)) in regions.iter().zip([
         (32, Role::Working, Role::WorkingBorder),
         (380, Role::Persistent, Role::PersistentBorder),
     ]) {
-        let (fill, border) = (style.light(fill), style.light(border));
+        let (fill, border) = (cv.color(fill), cv.color(border));
         writeln!(svg, r##"<rect x="{x}" y="101" width="308" height="{region_height}" rx="{panel_radius}" fill="{fill}" stroke="{border}" stroke-width="{line}"/>
 <text x="{}" y="138" font-size="19" font-weight="700">{name}</text>"##, x + 17).unwrap();
         for (index, label) in labels.iter().enumerate() {

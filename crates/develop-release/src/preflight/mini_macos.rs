@@ -15,6 +15,8 @@ mod direct;
 pub(super) use bundle::Bundle;
 
 const SCRIPT: &str = include_str!("mini-macos.sh");
+/// The ssh destination when the caller does not choose one.
+const DEFAULT_HOST: &str = "mini";
 const TARGET: &str = "aarch64-apple-darwin";
 const MINI_STARTED: &[u8] = b"develop-mini-slot-acquired-v1\n";
 const MINI_SLOT_WAIT: Duration = Duration::from_secs(2 * 60 * 60);
@@ -119,6 +121,7 @@ pub(super) enum TrialKind {
 pub(super) struct Check {
     file: PathBuf,
     _held_lock: Option<File>,
+    host: Option<String>,
     record: Record,
     kind: TrialKind,
 }
@@ -161,6 +164,7 @@ impl Check {
         sha: &str,
         plan: &PlatformCheck,
         kind: TrialKind,
+        host: Option<&str>,
     ) -> Result<Self, CheckError> {
         let (mut directory, repo) = location(root, sha).map_err(CheckError::invalid)?;
         if kind == TrialKind::Direct {
@@ -180,6 +184,7 @@ impl Check {
         let mut check = Self {
             file: directory.join(format!("{attempt_id}.json")),
             _held_lock: Some(lock),
+            host: host.map(str::to_owned),
             kind,
             record: Record {
                 repo,
@@ -188,7 +193,7 @@ impl Check {
                 github_run: None,
                 attempt_id: Some(attempt_id),
                 plan: Some(plan.clone()),
-                runner: "mini".into(),
+                runner: host.unwrap_or(DEFAULT_HOST).into(),
                 state: State::Pending,
                 ssh_exit: None,
                 seconds: 0,
@@ -225,7 +230,7 @@ impl Check {
         bundle: Option<&Bundle>,
     ) -> Result<Completed, CheckError> {
         let start = Instant::now();
-        let host = match MiniHost::read() {
+        let host = match MiniHost::read(self.host.as_deref()) {
             Ok(host) => host,
             Err(error) => {
                 self.record.state = State::Invalid;
@@ -233,6 +238,7 @@ impl Check {
                 return Err(error);
             }
         };
+        self.record.runner.clone_from(&host.ssh_alias);
         let output = execute(&host, &self.record.repo, &self.record.sha, bundle);
         self.record.github_run = github_run;
         self.record.seconds = start.elapsed().as_secs();
@@ -377,14 +383,15 @@ struct MiniHost {
 impl Default for MiniHost {
     fn default() -> Self {
         Self {
-            ssh_alias: "mini".into(),
+            ssh_alias: DEFAULT_HOST.into(),
             island_root: None,
         }
     }
 }
 
 impl MiniHost {
-    fn read() -> Result<Self, CheckError> {
+    /// `host` is the caller's `--host`; it replaces only the configured alias.
+    fn read(host: Option<&str>) -> Result<Self, CheckError> {
         let path = std::env::var_os("XDG_CONFIG_HOME")
             .map(PathBuf::from)
             .filter(|path| path.is_absolute())
@@ -396,19 +403,17 @@ impl MiniHost {
             })
             .ok_or_else(|| CheckError::invalid("mini の利用者設定の置き場を特定できません"))?
             .join("develop-tools/mini-platform-check.json");
-        let host: Self = match fs::read(&path) {
+        let mut config: Self = match fs::read(&path) {
             Ok(bytes) => serde_json::from_slice(&bytes)
                 .map_err(|error| CheckError::invalid(format!("{}: {error}", path.display())))?,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Self::default(),
             Err(error) => return Err(CheckError::invalid(format!("{}: {error}", path.display()))),
         };
-        if host.ssh_alias.is_empty()
-            || host.ssh_alias.starts_with('-')
-            || !host
-                .ssh_alias
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
-            || host
+        if let Some(host) = host {
+            host.clone_into(&mut config.ssh_alias);
+        }
+        if !valid_host(&config.ssh_alias)
+            || config
                 .island_root
                 .as_deref()
                 .is_some_and(|root| !root.starts_with('/') || root.contains(char::is_control))
@@ -417,8 +422,17 @@ impl MiniHost {
                 "mini の SSH alias または islandRoot が不正です",
             ));
         }
-        Ok(host)
+        Ok(config)
     }
+}
+
+/// An ssh destination name: no option, path, whitespace, or shell syntax.
+pub(super) fn valid_host(host: &str) -> bool {
+    !host.is_empty()
+        && !host.starts_with('-')
+        && host
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
 }
 
 #[derive(Debug)]
@@ -697,7 +711,7 @@ pub(super) fn verify(
     if record.repo != repo
         || record.sha != sha
         || record.integration != integration
-        || record.runner != "mini"
+        || record.runner.is_empty()
         || record.attempt_id != attempt_id
         || (attempt_id.is_some() && record.plan.as_ref() != Some(plan))
     {

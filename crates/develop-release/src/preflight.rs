@@ -125,6 +125,7 @@ where
                 &head,
                 &declaration.platform_check,
                 mini_macos::TrialKind::Release,
+                None,
             )
         })
         .transpose()?;

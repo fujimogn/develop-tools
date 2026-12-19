@@ -587,7 +587,8 @@ fn validate_index_file(root: &Path, path: &Path) -> Result<PathBuf, String> {
             path.display()
         ));
     }
-    Ok(resolved)
+    // Git for Windows は canonicalize の verbatim の path（\\?\C:\…）を GIT_INDEX_FILE で読めない。
+    Ok(develop_core::portable::without_verbatim_prefix(resolved))
 }
 
 fn parse_batch(raw: &[u8], oids: &[&str]) -> Result<Vec<Vec<u8>>, String> {

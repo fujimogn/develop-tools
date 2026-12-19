@@ -906,11 +906,6 @@ fn rejects_invalid_styles_without_writing() {
         ("frame_radius = 41\n", "", "theme.frame_radius"),
         ("", "[theme]\nink = \"#12345g\"\n", "theme.ink"),
         ("", "[theme]\nglow = \"#000000\"\n", "glow"),
-        (
-            "",
-            "[theme]\nmode = \"light-dark\"\n",
-            "only for hub and nested",
-        ),
     ] {
         write_style(root, style);
         fs::write(root.join("latency.toml"), format!("{COMPARISON}{figure}")).unwrap();
@@ -970,4 +965,241 @@ fn a_repo_style_change_makes_committed_figures_stale() {
             .map(|name| fs::read(figures.join(name)).unwrap());
         assert_eq!(after, before);
     }
+}
+
+// Fixed labels in English and the comparison light-dark pair, fixed byte for byte.
+const LOCALE_GOLDENS: [(&str, &str, &[u8]); 3] = [
+    (
+        "comparison-en",
+        include_str!("fixtures/evidence-figure/comparison-en.toml"),
+        include_bytes!("fixtures/evidence-figure/comparison-en.svg"),
+    ),
+    (
+        "comparison-no-aa-en",
+        include_str!("fixtures/evidence-figure/comparison-no-aa-en.toml"),
+        include_bytes!("fixtures/evidence-figure/comparison-no-aa-en.svg"),
+    ),
+    (
+        "match-en",
+        include_str!("fixtures/evidence-figure/match-en.toml"),
+        include_bytes!("fixtures/evidence-figure/match-en.svg"),
+    ),
+];
+
+fn is_japanese(c: char) -> bool {
+    matches!(c, '\u{3040}'..='\u{30ff}' | '\u{3400}'..='\u{9fff}' | '\u{ff00}'..='\u{ffef}')
+}
+
+#[test]
+fn locale_en_draws_english_labels_and_keeps_the_bytes() {
+    let directory = repo();
+    let root = directory.path();
+    for (stem, toml, golden) in LOCALE_GOLDENS {
+        let (input, output) = (format!("{stem}.toml"), format!("{stem}.svg"));
+        fs::write(root.join(&input), toml).unwrap();
+        let result = run(root, &[&input, &output]);
+        assert!(result.status.success(), "{stem}: {result:?}");
+        let svg = fs::read(root.join(&output)).unwrap();
+        assert_eq!(svg, golden, "{stem}");
+        assert!(
+            !String::from_utf8(svg).unwrap().chars().any(is_japanese),
+            "{stem}"
+        );
+    }
+    assert!(run(root, &["check-dir", "."]).status.success());
+}
+
+#[test]
+fn locale_en_covers_every_comparison_conclusion_and_the_verdict() {
+    let directory = repo();
+    let root = directory.path();
+    let render = |input: &str| {
+        fs::write(root.join("f.toml"), input).unwrap();
+        let result = run(root, &["f.toml", "f.svg"]);
+        assert!(result.status.success(), "{result:?}");
+        fs::read_to_string(root.join("f.svg")).unwrap()
+    };
+    let en = |input: &str| format!("locale = \"en\"\n{input}");
+    let within = render(&en(COMPARISON));
+    assert!(within.contains("Difference within A/A range"), "{within}");
+    assert!(
+        within.contains("A/A absolute difference 0.4 ms"),
+        "{within}"
+    );
+    assert!(within.contains("lower is better") && within.contains(">Before<"));
+    let worse = render(&en(include_str!(
+        "fixtures/evidence-figure/comparison-worse.toml"
+    )));
+    assert!(
+        worse.contains("Latency increased (beyond A/A range)"),
+        "{worse}"
+    );
+    let paired = format!(
+        "{COMPARISON}ab = {{ value = 0.4000000000000000001, source = \"records.md:4\" }}\nba = {{ value = 0.4, source = \"records.md:5\" }}\n"
+    );
+    let uncertain = render(&en(&paired));
+    assert!(uncertain.contains("Beyond A/A range not confirmed in both orders"));
+    let faster = render(&en(&COMPARISON.replace(
+        "0.4, source = \"records.md:3",
+        "0.1, source = \"records.md:3",
+    )));
+    assert!(faster.contains("1.50x faster"), "{faster}");
+    let verdict = render(&en(r#"kind = "match"
+title = "Verdict"
+subtitle = "Candidate vs base"
+conditions = "Fixed time"
+conditions_source = "m.md:1"
+wins = 3
+losses = 2
+draws = 1
+counts_source = "m.md:2"
+verdict = { value = "Adopted", protocol_source = "m.md:3", source = "m.md:4" }
+"#));
+    for label in [
+        "Preregistered verdict",
+        "Verdict: Adopted",
+        "Preregistration source: m.md:3",
+        "Verdict source: m.md:4",
+        "3 wins",
+        "2 losses",
+        "1 draws",
+        "6 games",
+    ] {
+        assert!(verdict.contains(label), "missing {label}");
+    }
+    assert!(!verdict.chars().any(is_japanese));
+}
+
+#[test]
+fn locale_defaults_to_ja_and_rejects_other_values() {
+    let directory = repo();
+    let root = directory.path();
+    let comparison = include_str!("fixtures/evidence-figure/comparison.toml");
+    let golden = include_bytes!("fixtures/evidence-figure/comparison.svg");
+    fs::write(
+        root.join("f.toml"),
+        format!("locale = \"ja\"\n{comparison}"),
+    )
+    .unwrap();
+    assert!(run(root, &["f.toml", "f.svg"]).status.success());
+    assert_eq!(fs::read(root.join("f.svg")).unwrap(), golden);
+
+    fs::write(root.join("f.svg"), "existing output").unwrap();
+    for value in ["\"fr\"", "\"EN\"", "1", "[\"en\"]"] {
+        fs::write(
+            root.join("f.toml"),
+            format!("locale = {value}\n{comparison}"),
+        )
+        .unwrap();
+        let result = run(root, &["f.toml", "f.svg"]);
+        assert_eq!(result.status.code(), Some(1), "{value}");
+        let error = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            error.contains("evidence_figure_invalid_input") && error.contains("locale"),
+            "{error}"
+        );
+        assert_eq!(fs::read(root.join("f.svg")).unwrap(), b"existing output");
+    }
+}
+
+#[test]
+fn locale_is_accepted_by_topologies_and_layout_without_changing_their_bytes() {
+    let directory = repo();
+    let root = directory.path();
+    for (stem, input) in [("hub", HUB), ("nested", NESTED)] {
+        fs::write(root.join(format!("{stem}.toml")), input).unwrap();
+        assert!(
+            run(root, &["render-pair", &format!("{stem}.toml")])
+                .status
+                .success()
+        );
+        let plain = fs::read(root.join(format!("{stem}-light.svg"))).unwrap();
+        fs::write(
+            root.join(format!("{stem}.toml")),
+            format!("locale = \"en\"\n{input}"),
+        )
+        .unwrap();
+        let result = run(root, &["render-pair", &format!("{stem}.toml")]);
+        assert!(result.status.success(), "{stem}: {result:?}");
+        assert_eq!(
+            fs::read(root.join(format!("{stem}-light.svg"))).unwrap(),
+            plain
+        );
+    }
+    fs::write(
+        root.join("layout.toml"),
+        format!("locale = \"en\"\n{LAYOUT}"),
+    )
+    .unwrap();
+    let result = run(root, &["layout.toml", "layout.svg"]);
+    assert!(result.status.success(), "{result:?}");
+}
+
+#[test]
+fn comparison_renders_a_light_and_dark_pair_and_checks_the_bytes() {
+    let directory = repo();
+    let root = directory.path();
+    let input = include_str!("fixtures/evidence-figure/comparison-pair.toml");
+    fs::write(root.join("comparison-pair.toml"), input).unwrap();
+    let generated = run(root, &["render-pair", "comparison-pair.toml"]);
+    assert!(generated.status.success(), "{generated:?}");
+    let light = fs::read(root.join("comparison-pair-light.svg")).unwrap();
+    let dark = fs::read(root.join("comparison-pair-dark.svg")).unwrap();
+    assert_eq!(
+        light,
+        include_bytes!("fixtures/evidence-figure/comparison-pair-light.svg")
+    );
+    assert_eq!(
+        dark,
+        include_bytes!("fixtures/evidence-figure/comparison-pair-dark.svg")
+    );
+    // The light output is the single-output figure of the same TOML.
+    assert_eq!(
+        light,
+        include_bytes!("fixtures/evidence-figure/comparison.svg")
+    );
+    let dark = String::from_utf8(dark).unwrap();
+    assert!(dark.contains("#0f172a") && !dark.contains("#f8fafc"));
+    assert!(run(root, &["check-dir", "."]).status.success());
+
+    // The single-output entry points at render-pair instead of writing.
+    let single = run(root, &["comparison-pair.toml", "out.svg"]);
+    assert_eq!(single.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&single.stderr).contains("use render-pair"));
+    assert!(!root.join("out.svg").exists());
+
+    fs::write(root.join("comparison-pair-dark.svg"), "stale").unwrap();
+    let stale = run(root, &["check-dir", "."]);
+    assert_eq!(stale.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&stale.stderr).contains("evidence_figure_stale"));
+}
+
+#[test]
+fn light_dark_pairs_cover_the_other_figure_kinds_but_not_layout() {
+    let directory = repo();
+    let root = directory.path();
+    let theme = "\n[theme]\nmode = \"light-dark\"\n";
+    for (stem, input) in [
+        (
+            "no-aa",
+            include_str!("fixtures/evidence-figure/comparison-no-aa.toml"),
+        ),
+        ("match", include_str!("fixtures/evidence-figure/match.toml")),
+    ] {
+        fs::write(root.join(format!("{stem}.toml")), format!("{input}{theme}")).unwrap();
+        let result = run(root, &["render-pair", &format!("{stem}.toml")]);
+        assert!(result.status.success(), "{stem}: {result:?}");
+        let dark = fs::read_to_string(root.join(format!("{stem}-dark.svg"))).unwrap();
+        assert!(dark.contains("#0f172a"), "{stem}");
+    }
+    fs::write(root.join("layout.toml"), format!("{LAYOUT}{theme}")).unwrap();
+    let result = run(root, &["render-pair", "layout.toml"]);
+    assert_eq!(result.status.code(), Some(1));
+    let error = String::from_utf8_lossy(&result.stderr);
+    assert!(
+        error.contains("evidence_figure_invalid_input")
+            && error.contains("not available for layout"),
+        "{error}"
+    );
+    assert!(!root.join("layout-light.svg").exists());
 }

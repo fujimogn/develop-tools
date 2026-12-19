@@ -95,6 +95,7 @@ impl Topology {
     pub(super) fn parse(table: &DeTable<'_>, kind: &str) -> Result<Self, String> {
         let mut keys = vec![
             "kind",
+            "locale",
             "title",
             "subtitle",
             "description",

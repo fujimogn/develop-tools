@@ -197,6 +197,16 @@ fn another_process_sees_each_stage_of_a_run() {
 
     // The callback announces itself, then waits for the test.
     notice.expect(b"started");
+    // The supervisor records the running group only after spawn returns, so
+    // the callback can announce itself while the record still says starting.
+    let leaving_launch = Instant::now() + PROBE_LIMIT;
+    while single(&status_elsewhere(&root).0)["stage"] == "callback_starting" {
+        assert!(
+            Instant::now() < leaving_launch,
+            "the record stayed at callback_starting for {PROBE_LIMIT:?}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
     let status = expect_live(&root, "callback_running", false);
     let callback = &single(&status)["callback"];
     assert_eq!(callback["alive"], true, "{status:#}");

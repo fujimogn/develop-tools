@@ -1075,12 +1075,15 @@ printf '{"repo":"o/r","sha":"%s","os":"macos","arch":"arm64","target":"aarch64-a
     }
     let mut host_flags = original.clone();
     host_flags["result"]["cargo_flags"]["RUSTFLAGS"] = "-C target-cpu=native".into();
+    let mut missing_runner = original.clone();
+    missing_runner["runner"] = "".into();
     let mut missing_flags = original;
     missing_flags["result"]
         .as_object_mut()
         .unwrap()
         .remove("cargo_flags");
     for invalid in [
+        missing_runner.to_string(),
         success.replace("aarch64-apple-darwin", "x86_64-apple-darwin"),
         host_flags.to_string(),
         missing_flags.to_string(),
@@ -1107,6 +1110,9 @@ printf '{"repo":"o/r","sha":"%s","os":"macos","arch":"arm64","target":"aarch64-a
         .replace(r#""genericCpu""#, r#""generic_cpu""#)
         .replace(r#""cargoWorkspaces""#, r#""cargo_workspaces""#)
         .replace(r#""runIgnored""#, r#""run_ignored""#);
+    // A record from a mac chosen with `platform-check --host` names that host.
+    assert!(legacy_plan.contains(r#""runner": "mini""#), "{legacy_plan}");
+    let legacy_plan = legacy_plan.replace(r#""runner": "mini""#, r#""runner": "other-mac""#);
     std::fs::write(&record, legacy_plan).unwrap();
     let output = run_cli(&repo, "mini", "patch");
     assert!(output.status.success(), "{}", text(&output.stderr));
@@ -1167,6 +1173,60 @@ fn platform_check_validates_and_transfers_the_unpushed_candidate() {
             .exists()
     );
     assert!(!log_lines(&repo).iter().any(|line| line.starts_with("gh ")));
+}
+
+#[test]
+fn platform_check_runs_on_the_host_given_by_host_and_records_it() {
+    let repo = mini_versioned_repo(MINI_ONLY);
+    write_mini_result(&repo, 0);
+    let direct = repo
+        .root
+        .join(".git/release-mini-macos")
+        .join(&repo.head)
+        .join("direct");
+    for (host, attempt) in [(None, 1), (Some("other-mac"), 2)] {
+        std::fs::write(&repo.log, "").unwrap();
+        let mut command = release_command(&repo, "noauth", "platform-check");
+        command.args(["--target", "macos", "--sha", &repo.head, "--json"]);
+        if let Some(host) = host {
+            command.args(["--host", host]);
+        }
+        let output = command.output().unwrap();
+        assert!(output.status.success(), "{}", text(&output.stderr));
+        let expected = host.unwrap_or("mini");
+        let calls = log_lines(&repo);
+        assert_eq!(calls.len(), 1, "{calls:?}");
+        assert!(
+            calls[0].contains(&format!(" {expected} ")),
+            "{expected}: {calls:?}"
+        );
+        let record: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(direct.join(format!("{attempt}.json"))).unwrap())
+                .unwrap();
+        assert_eq!(record["runner"], expected);
+    }
+}
+
+#[test]
+fn platform_check_rejects_a_host_that_is_not_an_ssh_destination() {
+    let repo = mini_versioned_repo(MINI_ONLY);
+    write_mini_result(&repo, 0);
+    for host in ["", " ", "a b", "-oProxyCommand=x", "a/b", "a\tb"] {
+        let output = release_command(&repo, "noauth", "platform-check")
+            .args(["--target", "macos", "--sha", &repo.head, "--json"])
+            .args(["--host", host])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{host:?}");
+        let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(result["status"], "invalid", "{host:?}");
+    }
+    let output = release_command(&repo, "noauth", "platform-check")
+        .args(["--target", "macos", "--sha", &repo.head, "--host"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(log_lines(&repo).is_empty(), "{:?}", log_lines(&repo));
 }
 
 #[test]
@@ -1509,6 +1569,7 @@ fn platform_check_expires_old_direct_records_without_reusing_ids_or_touching_rel
         serde_json::from_slice(&std::fs::read(&source).unwrap()).unwrap();
     previous["sha"] = serde_json::json!(&old_sha);
     previous["attempt_id"] = serde_json::json!(1);
+    previous["runner"] = serde_json::json!("other-mac");
     let valid = serde_json::to_vec(&previous).unwrap();
     std::fs::write(&old_direct, &valid).unwrap();
     std::fs::write(&old_release, &valid).unwrap();

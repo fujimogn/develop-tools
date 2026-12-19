@@ -1,0 +1,12 @@
+kind = "comparison"
+title = "Request handling"
+subtitle = "Repeated local fixture"
+metric = "Latency"
+unit = "ms"
+summary = "speedup"
+before = { value = 1.2, source = "records.md:1" }
+after = { value = 0.8, source = "records.md:2" }
+aa = { value = 0.1, source = "records.md:3" }
+
+[theme]
+mode = "light-dark"

@@ -23,6 +23,9 @@ serde_json = { workspace = true }
 plist = { workspace = true }
 toml = { workspace = true }
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true }
+
 [dev-dependencies]
 # 共有 helper の feature は integration test を含むテスト時だけ有効にする。
 develop-tools-core = { path = ".", features = ["test-support"] }

@@ -1,5 +1,6 @@
 use std::io::{self, Read};
-use std::os::unix::process::{CommandExt, ExitStatusExt};
+#[cfg(unix)]
+use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
@@ -36,6 +37,7 @@ fn drain(pipe: impl Read + Send + 'static) -> Receiver<io::Result<Vec<u8>>> {
     receive
 }
 
+#[cfg(unix)]
 fn observe_exit(child: &Child, deadline: Instant) -> io::Result<bool> {
     while Instant::now() < deadline {
         // SAFETY: waitid writes to our local siginfo. WNOWAIT keeps the child PID
@@ -62,8 +64,9 @@ fn observe_exit(child: &Child, deadline: Instant) -> io::Result<bool> {
 }
 
 pub fn capture(mut command: Command, timeout: Duration) -> Capture {
+    #[cfg(unix)]
+    command.process_group(0);
     let Ok(mut child) = command
-        .process_group(0)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -74,13 +77,7 @@ pub fn capture(mut command: Command, timeout: Duration) -> Capture {
     let deadline = Instant::now() + timeout;
     let stdout = drain(child.stdout.take().expect("piped stdout"));
     let stderr = drain(child.stderr.take().expect("piped stderr"));
-    let exited = observe_exit(&child, deadline);
-    // SAFETY: this is only the new group created by process_group(0). Our child
-    // has not been reaped, so its group ID cannot belong to a different command.
-    unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL) };
-    if !matches!(exited, Ok(true)) {
-        let _ = child.kill();
-    }
+    let exited = stop_family(&mut child, deadline);
     let status = child.wait();
     match exited {
         Ok(true) => {}
@@ -90,12 +87,13 @@ pub fn capture(mut command: Command, timeout: Duration) -> Capture {
     let Ok(status) = status else {
         return Capture::failed("wait_failed");
     };
+    let signal = develop_tools_core::process::exit_signal(status);
     let mut capture = Capture {
         exit: status.code(),
-        signal: status.signal(),
+        signal,
         stdout: Vec::new(),
         stderr: Vec::new(),
-        failure: status.signal().map(|_| "signal"),
+        failure: signal.map(|_| "signal"),
     };
     for (reader, output) in [(stdout, &mut capture.stdout), (stderr, &mut capture.stderr)] {
         let result = reader.recv_timeout(deadline.saturating_duration_since(Instant::now()));
@@ -113,4 +111,35 @@ pub fn capture(mut command: Command, timeout: Duration) -> Capture {
         }
     }
     capture
+}
+
+/// Wait until `deadline`, then stop the child and every descendant whether it exited or not.
+/// Returns whether the child exited in time. The child stays unreaped for the caller.
+#[cfg(unix)]
+fn stop_family(child: &mut Child, deadline: Instant) -> io::Result<bool> {
+    let exited = observe_exit(child, deadline);
+    // SAFETY: this is only the new group created by process_group(0). Our child
+    // has not been reaped, so its group ID cannot belong to a different command.
+    unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL) };
+    if !matches!(exited, Ok(true)) {
+        let _ = child.kill();
+    }
+    exited
+}
+
+/// Windows: the same contract with a Job Object in place of the process group.
+#[cfg(windows)]
+fn stop_family(child: &mut Child, deadline: Instant) -> io::Result<bool> {
+    use develop_tools_core::process::job;
+    let job = job::Job::new()?;
+    if let Err(error) = job.assign(child) {
+        let _ = child.kill();
+        return Err(error);
+    }
+    let exited = job::wait_exit(child, deadline.saturating_duration_since(Instant::now()));
+    let _ = job.terminate();
+    if !matches!(exited, Ok(true)) {
+        let _ = child.kill();
+    }
+    exited
 }

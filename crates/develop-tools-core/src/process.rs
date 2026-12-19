@@ -3,7 +3,11 @@
 //! `develop-core` は同じ名前を再公開する。呼び出し側の path は変えない。
 //! process group の停止と signal の記録は子 module の `group` と `signal`。
 
+#[cfg(unix)]
 pub mod group;
+#[cfg(windows)]
+pub mod job;
+#[cfg(unix)]
 pub mod signal;
 
 use std::process::{ExitStatus, Output};
@@ -34,14 +38,55 @@ impl ChildFailure {
     }
 
     pub fn from_status(status: ExitStatus, reason: Option<&str>) -> Self {
-        use std::os::unix::process::ExitStatusExt;
-        Self::new(reason, status.code(), status.signal())
+        Self::new(reason, status.code(), exit_signal(status))
     }
 
     /// 子の stdout / stderr から理由の token を取り、終了と組む。stderr の本文は含めない。
     pub fn from_output(output: &Output) -> Self {
         let token = child_reason_token(&output.stdout, &output.stderr, usize::MAX);
         Self::from_status(output.status, token.as_deref())
+    }
+}
+
+/// The signal that ended the child. Windows has no signals and reports `None`.
+pub fn exit_signal(status: ExitStatus) -> Option<i32> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        status.signal()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = status;
+        None
+    }
+}
+
+/// Whether a process with this positive PID is running. Never probes a process group.
+pub fn is_running(pid: i32) -> bool {
+    if pid <= 0 {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        // SAFETY: signal 0 only checks existence; a positive PID names one process.
+        unsafe { libc::kill(pid, 0) == 0 }
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::{CloseHandle, WAIT_TIMEOUT};
+        use windows_sys::Win32::System::Threading::{
+            OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+        };
+        // SAFETY: OpenProcess returns an owned handle or null; it is closed below.
+        let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid as u32) };
+        if handle.is_null() {
+            return false;
+        }
+        // SAFETY: the handle is valid until CloseHandle.
+        let running = unsafe { WaitForSingleObject(handle, 0) } == WAIT_TIMEOUT;
+        unsafe { CloseHandle(handle) };
+        running
     }
 }
 

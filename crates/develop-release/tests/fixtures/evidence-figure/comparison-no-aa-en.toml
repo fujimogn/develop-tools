@@ -1,0 +1,8 @@
+locale = "en"
+kind = "comparison-no-aa"
+title = "Match record retention"
+subtitle = "Fake game records, 10,000 games"
+metric = "Median peak RSS"
+unit = "KiB"
+before = { value = 233036, source = "docs/experiments/match/run-retention-after-ack.md:7-12" }
+after = { value = 16516, source = "docs/experiments/match/run-retention-after-ack.md:7-12" }

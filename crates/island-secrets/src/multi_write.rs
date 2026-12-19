@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
@@ -193,6 +194,8 @@ fn ensure_private_parent(root: &Path, parent: &Path) -> Result<(), String> {
             }
             Err(_) => return Err("config の親 directory を読めません".to_owned()),
         }
+        // Windows は mode を持たない。利用者の profile の ACL が他の利用者から守る。
+        #[cfg(unix)]
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))
             .map_err(|_| "config の親 directory を 0700 にできません".to_owned())?;
     }

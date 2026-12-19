@@ -58,8 +58,9 @@ const COLORS: [(Role, &str, Rgb); 17] = [
     ),
 ];
 
-// Only these roles are drawn in a dark output. Without a dark accent, the
-// dark accent is the light accent mixed 40% toward white.
+// Only these roles have their own dark color. Without a dark accent, the
+// dark accent is the light accent mixed 40% toward white; the other roles a dark
+// output draws are derived from the light or dark colors in `Style::color`.
 const DARK_COLORS: [(Role, Rgb); 5] = [
     (Role::Paper, [0x0f, 0x17, 0x2a]),
     (Role::Ink, [0xf1, 0xf5, 0xf9]),
@@ -174,20 +175,19 @@ impl Style {
     pub(super) fn color(&self, role: Role, dark: bool) -> String {
         let [red, green, blue] = match (dark, role) {
             (false, _) => self.light[role as usize],
-            (true, Role::Accent) => self.dark_accent.unwrap_or_else(|| {
-                self.light[role as usize].map(|channel| {
-                    let channel = u16::from(channel);
-                    (channel + (255 - channel) * 2 / 5) as u8
-                })
-            }),
+            (true, Role::Accent) => self
+                .dark_accent
+                .unwrap_or_else(|| lighten(self.light[role as usize])),
+            // Colors that carry meaning keep their hue and are lightened like
+            // the accent; the track and the rule follow the dark panel and border.
+            (true, Role::Better | Role::Worse | Role::Unchanged | Role::Neutral) => {
+                lighten(self.light[role as usize])
+            }
+            (true, Role::Track) => self.dark[Role::Panel as usize],
+            (true, Role::Rule) => self.dark[Role::Border as usize],
             (true, _) => self.dark[role as usize],
         };
         format!("#{red:02x}{green:02x}{blue:02x}")
-    }
-
-    /// The light color, for the kinds that render a single SVG.
-    pub(super) fn light(&self, role: Role) -> String {
-        self.color(role, false)
     }
 
     pub(super) fn font(&self) -> &str {
@@ -209,6 +209,14 @@ impl Style {
     pub(super) fn line_width(&self) -> u8 {
         self.measures[Measure::LineWidth as usize]
     }
+}
+
+/// Mixes a color 40% toward white.
+fn lighten(rgb: Rgb) -> Rgb {
+    rgb.map(|channel| {
+        let channel = u16::from(channel);
+        (channel + (255 - channel) * 2 / 5) as u8
+    })
 }
 
 impl Layer {

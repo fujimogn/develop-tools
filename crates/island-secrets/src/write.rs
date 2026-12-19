@@ -12,6 +12,7 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Read, Write};
+#[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
@@ -66,10 +67,12 @@ pub fn ensure_writable_target(target: &Path) -> Result<(), WriteError> {
 /// 既存の内容を読む（無ければ空）。symlink は辿らない。**内容は secret を含みうる。**
 pub fn read_existing(target: &Path) -> Result<Secret, WriteError> {
     ensure_writable_target(target)?;
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(target);
+    let mut options = OpenOptions::new();
+    options.read(true);
+    // Windows は O_NOFOLLOW を持たない。直前の ensure_writable_target が link を拒んでいる。
+    #[cfg(unix)]
+    options.custom_flags(libc::O_NOFOLLOW);
+    let file = options.open(target);
     let mut file = match file {
         Ok(file) => file,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Secret::new("")),
@@ -112,14 +115,16 @@ fn write_with(
 
 fn stage(temp: &Path, content: &Secret) -> Result<(), WriteError> {
     let io_error = |error| WriteError::Io(temp.to_owned(), error);
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    // Windows は mode を持たない。置き場（利用者の profile）の ACL が他の利用者から守る。
+    #[cfg(unix)]
+    options
         .mode(SECRET_FILE_MODE)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(temp)
-        .map_err(io_error)?;
+        .custom_flags(libc::O_NOFOLLOW);
+    let mut file = options.open(temp).map_err(io_error)?;
     // 作成時の mode は umask で狭まることはあっても広がらないが、明示して揃える。
+    #[cfg(unix)]
     file.set_permissions(fs::Permissions::from_mode(SECRET_FILE_MODE))
         .map_err(io_error)?;
     file.write_all(content.expose().as_bytes())

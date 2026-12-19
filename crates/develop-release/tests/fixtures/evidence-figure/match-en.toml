@@ -1,0 +1,11 @@
+locale = "en"
+kind = "match"
+title = "Version verdict for v0.4.3"
+subtitle = "Candidate 3e2021b5 vs v0.4.2"
+conditions = "Fischer 10 s + 100 ms/move, 4 groups x 25 time slots"
+conditions_source = "docs/experiments/match/v043-strength-match.md:396-398"
+wins = 128
+losses = 69
+draws = 3
+counts_source = "docs/experiments/match/v043-strength-match.md:416"
+interval = { rate = "score_rate", level = 95, lower = 57.69, upper = 71.81, method = "Nominal t interval over 25 time slots", source = "docs/experiments/match/v043-strength-match.md:416" }

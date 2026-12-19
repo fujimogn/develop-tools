@@ -122,7 +122,6 @@ pub fn locate_token(env_token: Option<&str>, home: Option<&Path>) -> Result<Toke
 
 /// 安全な token file だけを読む。無ければ `None`。
 fn read_token_file(path: &Path) -> Result<Option<Secret>, PreflightError> {
-    use std::os::unix::fs::MetadataExt;
     let unsafe_file = |reason| PreflightError::TokenFileUnsafe {
         path: path.to_owned(),
         reason,
@@ -138,12 +137,17 @@ fn read_token_file(path: &Path) -> Result<Option<Secret>, PreflightError> {
     if !meta.is_file() {
         return Err(unsafe_file("通常の file ではありません"));
     }
-    // SAFETY: geteuid は引数を取らず失敗しない。
-    if meta.uid() != unsafe { libc::geteuid() } {
-        return Err(unsafe_file("自分の所有ではありません"));
-    }
-    if meta.mode() & 0o077 != 0 {
-        return Err(unsafe_file("group か other が読み書きできます"));
+    // Windows は uid と mode を持たない。利用者の profile の ACL が他の利用者から守る。
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        // SAFETY: geteuid は引数を取らず失敗しない。
+        if meta.uid() != unsafe { libc::geteuid() } {
+            return Err(unsafe_file("自分の所有ではありません"));
+        }
+        if meta.mode() & 0o077 != 0 {
+            return Err(unsafe_file("group か other が読み書きできます"));
+        }
     }
     let text = std::fs::read_to_string(path).map_err(|_| unsafe_file("読めません"))?;
     let token = text.trim();

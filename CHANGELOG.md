@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.41] - 2026-12-19
+
+### Added
+
+- The public CLI builds on Windows (x86_64 MSVC). Child process trees are stopped with a Job Object; tools that are not supported on Windows exit 69 with `windows_unsupported` before writing anything.
+
+- `release platform-check --target macos` accepts `--host <ssh alias>` to run the check on another mac (default `mini`); the record names the host it ran on, and `release` accepts such records.
+- `evidence-figure` accepts a top-level `locale` (`ja` by default, or `en`) that sets the language of the fixed labels in every figure kind; text written in the TOML is never translated.
+- `evidence-figure` draws a light and dark pair (`theme.mode = "light-dark"`, `render-pair`) for comparison, comparison-no-aa and match figures, not only hub and nested.
+
+### Fixed
+
+- The comparison figure label "A/A 最大絶対対差" had a doubled character and claimed a maximum the tool cannot know. It now reads "A/A 絶対差" ("A/A absolute difference" in English). Committed comparison SVGs change by this one line.
+
 ## [0.6.40] - 2026-12-19
 
 ### Fixed

@@ -9,8 +9,8 @@ use serde_json::{Value, json};
 pub fn platform_check_cli(args: &[String]) -> Result<(), CheckError> {
     if matches!(args, [help] if matches!(help.as_str(), "--help" | "-h")) {
         print!("{}", Help::new(
-            "release platform-check --target macos --sha <full commit SHA> [--json]",
-            "Run the macOS check for the exact committed candidate in the current Git repository.",
+            "release platform-check --target macos --sha <full commit SHA> [--host <ssh alias>] [--json]",
+            "Run the macOS check for the exact committed candidate in the current Git repository. --host chooses the mac it runs on over ssh (default mini).",
             "reads the declaration in the candidate tree; --json writes one result to stdout",
             "creates a direct trial record in the Git common directory and a temporary mini checkout",
         ).exit("0 passed; 1 check failed; 2 invalid; 3 macOS not declared; 75 infrastructure unavailable").render());
@@ -40,7 +40,7 @@ pub fn platform_check_cli(args: &[String]) -> Result<(), CheckError> {
 }
 
 fn run(args: &[String], output: &mut Value) -> Result<(), CheckError> {
-    let sha = parse(args)?;
+    let (sha, host) = parse(args)?;
     output["sha"] = json!(sha);
     if !mini_macos::valid_sha(sha) {
         return Err(CheckError::invalid(
@@ -74,14 +74,16 @@ fn run(args: &[String], output: &mut Value) -> Result<(), CheckError> {
         sha,
         &declaration.platform_check,
         mini_macos::TrialKind::Direct,
+        host,
     )?
     .run(None, bundle.as_ref())?
     .into_direct(output)
 }
 
-fn parse(args: &[String]) -> Result<&str, CheckError> {
+fn parse(args: &[String]) -> Result<(&str, Option<&str>), CheckError> {
     let mut target = None;
     let mut sha = None;
+    let mut host = None;
     let mut json = false;
     let mut argv = args.iter().map(String::as_str);
     while let Some(arg) = argv.next() {
@@ -98,6 +100,17 @@ fn parse(args: &[String]) -> Result<&str, CheckError> {
                         .ok_or_else(|| CheckError::invalid("--sha に値が必要です"))?,
                 );
             }
+            "--host" if host.is_none() => {
+                let value = argv
+                    .next()
+                    .ok_or_else(|| CheckError::invalid("--host に値が必要です"))?;
+                if !mini_macos::valid_host(value) {
+                    return Err(CheckError::invalid(format!(
+                        "--host は ssh の接続先の名前が必要です: {value:?}"
+                    )));
+                }
+                host = Some(value);
+            }
             "--json" if !json => json = true,
             _ => {
                 return Err(CheckError::invalid(format!(
@@ -109,5 +122,6 @@ fn parse(args: &[String]) -> Result<&str, CheckError> {
     if target != Some("macos") {
         return Err(CheckError::invalid("--target macos が必要です"));
     }
-    sha.ok_or_else(|| CheckError::invalid("--sha が必要です"))
+    let sha = sha.ok_or_else(|| CheckError::invalid("--sha が必要です"))?;
+    Ok((sha, host))
 }

@@ -5,7 +5,6 @@ use std::{
     env,
     ffi::{OsStr, OsString},
     fs,
-    os::unix::ffi::OsStrExt,
     path::{Component, Path, PathBuf},
     str,
 };
@@ -321,7 +320,7 @@ fn git_output(
 fn git_path(cwd: &Path, option: &str) -> Result<PathBuf, String> {
     let bytes = git_output(crate::git(cwd), &["rev-parse", option])?;
     let path = bytes.trim_suffix(b"\n");
-    Ok(PathBuf::from(OsStr::from_bytes(path)))
+    Ok(PathBuf::from(crate::portable::os_str_from_bytes(path)))
 }
 
 fn validate_index_file(cwd: &Path, root: &Path, index: &Path) -> Result<PathBuf, String> {
@@ -372,7 +371,9 @@ fn inventory_paths(
                 !metadata.starts_with(b"160000 ")
             }
         {
-            paths.insert(Path::new(OsStr::from_bytes(&item[tab + 1..])));
+            paths.insert(Path::new(crate::portable::os_str_from_bytes(
+                &item[tab + 1..],
+            )));
         }
         Ok(paths)
     })
@@ -387,7 +388,12 @@ fn snapshot_blob(repo: &Repository, path: &Path) -> Result<Vec<u8>, String> {
 
 fn display_path(path: &Path) -> String {
     path.to_str().map_or_else(
-        || path.as_os_str().as_bytes().escape_ascii().to_string(),
+        || {
+            path.as_os_str()
+                .as_encoded_bytes()
+                .escape_ascii()
+                .to_string()
+        },
         str::to_owned,
     )
 }
@@ -490,7 +496,7 @@ fn declared_directories(
             .collect();
         let entries = repo.git(&args)?;
         if let Some(path) = nul_paths(&entries)
-            .map(|path| Path::new(OsStr::from_bytes(path)))
+            .map(|path| Path::new(crate::portable::os_str_from_bytes(path)))
             .find(|path| directories.contains(*path))
         {
             return Err(invalid(path));
@@ -701,7 +707,7 @@ fn check(
     };
     let candidates = match &changes {
         Some(bytes) => nul_paths(bytes)
-            .map(|path| Path::new(OsStr::from_bytes(path)))
+            .map(|path| Path::new(crate::portable::os_str_from_bytes(path)))
             .filter(|path| !from_tree || index.contains(path))
             .collect(),
         None => index.clone(),

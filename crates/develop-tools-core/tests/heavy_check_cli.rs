@@ -1416,3 +1416,57 @@ fn unsafe_wait_log_does_not_change_the_payload_result_or_write_through_a_symlink
     assert!(fs::symlink_metadata(log).unwrap().is_symlink());
     assert!(String::from_utf8_lossy(&output.stderr).contains("heavy-check wait record:"));
 }
+
+#[test]
+fn unknown_leading_option_stops_with_usage_before_any_state_is_written() {
+    for args in [
+        vec!["--status"],
+        vec!["-x", "true"],
+        vec!["--executor-context=headless-sandbox", "--status"],
+    ] {
+        let home = support::fixture();
+        let output = fixture_cli(home.path(), false)
+            .args(&args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("run-heavy-check status [--json]"),
+            "{args:?}: {stderr}"
+        );
+        assert!(output.stdout.is_empty(), "{args:?}: {output:?}");
+        assert!(
+            !home.path().join(".cache").exists(),
+            "{args:?}: no ticket or state may be created"
+        );
+    }
+}
+
+#[test]
+fn options_after_the_separator_or_the_command_reach_the_payload() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let home = support::fixture();
+    let payload = home.path().join("--weird");
+    std::fs::write(&payload, "#!/bin/sh\nexit 42\n").unwrap();
+    std::fs::set_permissions(payload, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let system = std::env::var_os("PATH").unwrap_or_default();
+    let path = std::env::join_paths(
+        std::iter::once(home.path().to_owned()).chain(std::env::split_paths(&system)),
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        fixture_cli(home.path(), false)
+            .env("PATH", &path)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let output = run(&["--", "sh", "-c", "exit 41", "-x"]);
+    assert_eq!(output.status.code(), Some(41), "{output:?}");
+    let output = run(&["sh", "-c", "exit 43", "-x"]);
+    assert_eq!(output.status.code(), Some(43), "{output:?}");
+    let output = run(&["--", "--weird"]);
+    assert_eq!(output.status.code(), Some(42), "{output:?}");
+}

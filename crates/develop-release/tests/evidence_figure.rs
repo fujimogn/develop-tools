@@ -1203,3 +1203,154 @@ fn light_dark_pairs_cover_the_other_figure_kinds_but_not_layout() {
     );
     assert!(!root.join("layout-light.svg").exists());
 }
+
+// The breakdown figures, fixed byte for byte in both themes and both locales.
+const BREAKDOWN_GOLDENS: [(&str, &str, &[u8], &[u8]); 2] = [
+    (
+        "breakdown",
+        include_str!("fixtures/evidence-figure/breakdown.toml"),
+        include_bytes!("fixtures/evidence-figure/breakdown-light.svg"),
+        include_bytes!("fixtures/evidence-figure/breakdown-dark.svg"),
+    ),
+    (
+        "breakdown-en",
+        include_str!("fixtures/evidence-figure/breakdown-en.toml"),
+        include_bytes!("fixtures/evidence-figure/breakdown-en-light.svg"),
+        include_bytes!("fixtures/evidence-figure/breakdown-en-dark.svg"),
+    ),
+];
+
+#[test]
+fn breakdown_renders_a_light_and_dark_pair_in_both_locales_and_checks_the_bytes() {
+    let directory = repo();
+    let root = directory.path();
+    for (stem, toml, light, dark) in BREAKDOWN_GOLDENS {
+        let input = format!("{stem}.toml");
+        fs::write(root.join(&input), toml).unwrap();
+        let result = run(root, &["render-pair", &input]);
+        assert!(result.status.success(), "{stem}: {result:?}");
+        assert_eq!(
+            fs::read(root.join(format!("{stem}-light.svg"))).unwrap(),
+            light,
+            "{stem}"
+        );
+        assert_eq!(
+            fs::read(root.join(format!("{stem}-dark.svg"))).unwrap(),
+            dark,
+            "{stem}"
+        );
+    }
+    assert!(run(root, &["check-dir", "."]).status.success());
+
+    let ja = fs::read_to_string(root.join("breakdown-light.svg")).unwrap();
+    // A category with no items still appears in text, and every row shows its total.
+    for label in [
+        "深くなった 23",
+        "同じ 9",
+        "浅くなった 0",
+        "計 32 局面",
+        "件数の出典：docs/experiments/records.md:12-20",
+    ] {
+        assert!(ja.contains(label), "missing {label}");
+    }
+    let en = fs::read_to_string(root.join("breakdown-en-light.svg")).unwrap();
+    for label in [
+        "Shallower 0",
+        "Total 32 positions",
+        "Counts source: docs/experiments/records.md:22-30",
+    ] {
+        assert!(en.contains(label), "missing {label}");
+    }
+    assert!(!en.chars().any(is_japanese));
+    let dark = fs::read_to_string(root.join("breakdown-dark.svg")).unwrap();
+    assert!(dark.contains("#0f172a") && !dark.contains("#f8fafc"));
+}
+
+const BREAKDOWN: &str = r#"
+kind = "breakdown"
+title = "Test results"
+subtitle = "Two suites"
+unit = "tests"
+categories = [
+  { name = "Pass", role = "better" },
+  { name = "Skip", role = "neutral" },
+  { name = "Fail", role = "worse" },
+]
+
+[[rows]]
+label = "Unit"
+counts = [30, 2, 0]
+note = "All failures fixed"
+source = "r.md:1"
+
+[[rows]]
+label = "Integration"
+counts = [8, 0, 8]
+note = "Network fixture flaky"
+source = "r.md:2"
+"#;
+
+#[test]
+fn breakdown_scales_rows_to_the_largest_total_and_shows_each_total() {
+    let directory = repo();
+    let root = directory.path();
+    fs::write(root.join("f.toml"), BREAKDOWN).unwrap();
+    let result = run(root, &["f.toml", "f.svg"]);
+    assert!(result.status.success(), "{result:?}");
+    let svg = fs::read_to_string(root.join("f.svg")).unwrap();
+    assert!(
+        svg.contains("計 32 tests") && svg.contains("計 16 tests"),
+        "{svg}"
+    );
+    // 8 of the largest total 32 is a quarter of the 656 px track.
+    assert!(svg.contains(r#"width="164.00""#), "{svg}");
+    // The zero category takes no width, so the last segment of the shorter row
+    // starts right after the first and ends at 360 px, leaving the track empty.
+    assert!(svg.contains(r#"<rect x="196.00" y="#), "{svg}");
+    assert!(svg.contains(r#"<path d="M196.00 "#), "{svg}");
+    assert!(svg.contains("Skip 0"), "{svg}");
+}
+
+#[test]
+fn breakdown_rejects_invalid_categories_and_counts_without_writing() {
+    let directory = repo();
+    let root = directory.path();
+    fs::write(root.join("f.svg"), "existing output").unwrap();
+    let four = "  { name = \"Pass\", role = \"better\" },\n  { name = \"Skip\", role = \"neutral\" },\n  { name = \"Fail\", role = \"worse\" },\n";
+    for (input, needle) in [
+        (
+            BREAKDOWN.replace(four, "  { name = \"Pass\", role = \"better\" },\n"),
+            "categories",
+        ),
+        (
+            BREAKDOWN.replace(
+                four,
+                &format!("{four}  {{ name = \"Flaky\", role = \"unchanged\" }},\n  {{ name = \"Other\", role = \"accent\" }},\n"),
+            ),
+            "categories",
+        ),
+        (BREAKDOWN.replace("role = \"worse\"", "role = \"red\""), "role"),
+        (BREAKDOWN.replace("role = \"worse\"", "role = \"better\""), "role"),
+        (BREAKDOWN.replace("[30, 2, 0]", "[30, 2]"), "counts"),
+        (BREAKDOWN.replace("[30, 2, 0]", "[30, -2, 0]"), "counts"),
+        (BREAKDOWN.replace("[30, 2, 0]", "[30, 2.0, 0]"), "counts"),
+        (BREAKDOWN.replace("[30, 2, 0]", "[0, 0, 0]"), "total"),
+        (BREAKDOWN.replace("source = \"r.md:1\"", "source = \"r.md\""), "source"),
+        (BREAKDOWN.replace("note = \"All failures fixed\"\n", ""), "note"),
+        (BREAKDOWN.replace("unit = \"tests\"", "unit = \"tests\"\nsummary = \"x\""), "summary"),
+        (
+            BREAKDOWN.replace("source = \"r.md:1\"", "source = \"r.md:1\"\ncolor = \"#000000\""),
+            "color",
+        ),
+    ] {
+        fs::write(root.join("f.toml"), &input).unwrap();
+        let result = run(root, &["f.toml", "f.svg"]);
+        assert_eq!(result.status.code(), Some(1), "{needle}: {input}");
+        let error = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            error.contains("evidence_figure_invalid_input") && error.contains(needle),
+            "{needle}: {error}"
+        );
+        assert_eq!(fs::read(root.join("f.svg")).unwrap(), b"existing output");
+    }
+}

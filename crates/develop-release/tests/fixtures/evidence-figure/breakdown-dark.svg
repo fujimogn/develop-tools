@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="396" viewBox="0 0 720 396" role="img" aria-labelledby="title description">
+<title id="title">問題局面の探索の深さ</title>
+<desc id="description">32 の問題局面・同じ時間で読んだ深さを前版と比べる</desc>
+<rect x="1" y="1" width="718" height="394" rx="19" fill="#0f172a" stroke="#475569" stroke-width="2"/>
+<g font-family="'Hiragino Sans', 'Yu Gothic UI', 'Meiryo', 'Noto Sans CJK JP', 'Noto Sans JP', system-ui, sans-serif" fill="#f1f5f9">
+<text x="32" y="47" font-size="24" font-weight="700">問題局面の探索の深さ</text>
+<text x="32" y="74" font-size="16" fill="#cbd5e1">32 の問題局面・同じ時間で読んだ深さを前版と比べる</text>
+<text x="32" y="114" font-size="16" font-weight="600">1,000 万局面</text>
+<text x="688" y="114" text-anchor="end" font-size="16" font-weight="700">計 32 局面</text>
+<rect x="32" y="126" width="656" height="20" fill="#1e293b"/>
+<rect x="32.00" y="126" width="471.50" height="20" fill="#6a9bb5"/>
+<rect x="503.50" y="126" width="184.50" height="20" fill="#a2abb9"/>
+<path d="M503.50 126v20" stroke="#0f172a" stroke-width="2"/>
+<text x="32" y="170" font-size="14"><tspan fill="#6a9bb5">■</tspan> 深くなった 23<tspan dx="18" fill="#a2abb9">■</tspan> 同じ 9<tspan dx="18" fill="#c28570">■</tspan> 浅くなった 0</text>
+<text x="32" y="195" font-size="15">同じ深さまでに読む局面は中央値で約 43% 減</text>
+<text x="32" y="216" font-size="12" fill="#cbd5e1">件数の出典：docs/experiments/records.md:12-20</text>
+<path d="M32 236H688" stroke="#475569"/>
+<text x="32" y="266" font-size="16" font-weight="600">300 万局面</text>
+<text x="688" y="266" text-anchor="end" font-size="16" font-weight="700">計 32 局面</text>
+<rect x="32" y="278" width="656" height="20" fill="#1e293b"/>
+<rect x="32.00" y="278" width="471.50" height="20" fill="#6a9bb5"/>
+<rect x="503.50" y="278" width="184.50" height="20" fill="#a2abb9"/>
+<path d="M503.50 278v20" stroke="#0f172a" stroke-width="2"/>
+<text x="32" y="322" font-size="14"><tspan fill="#6a9bb5">■</tspan> 深くなった 23<tspan dx="18" fill="#a2abb9">■</tspan> 同じ 9<tspan dx="18" fill="#c28570">■</tspan> 浅くなった 0</text>
+<text x="32" y="347" font-size="15">同じ深さまでに読む局面は中央値で約 40% 減</text>
+<text x="32" y="368" font-size="12" fill="#cbd5e1">件数の出典：docs/experiments/records.md:22-30</text>
+</g>
+</svg>

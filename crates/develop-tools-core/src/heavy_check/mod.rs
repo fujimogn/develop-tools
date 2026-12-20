@@ -155,6 +155,17 @@ pub fn run(
     }
     if command_args.first().is_some_and(|a| a == "--") {
         command_args.remove(0);
+    } else if let Some(option) = command_args
+        .first()
+        .filter(|a| a.as_encoded_bytes().starts_with(b"-"))
+    {
+        // An option-looking first word is a usage mistake, not a command: stop
+        // before any ticket or state exists. `--` is the only way to run it.
+        eprintln!(
+            "run-heavy-check: unknown option {}; to read the state use `run-heavy-check status [--json]`, to run a command that starts with `-` put `--` before it",
+            option.to_string_lossy()
+        );
+        return 2;
     }
     if command_args.is_empty() {
         eprintln!("run-heavy-check: command required");

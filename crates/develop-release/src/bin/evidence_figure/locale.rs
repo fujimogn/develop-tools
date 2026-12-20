@@ -215,4 +215,19 @@ impl Locale {
             (Self::En, _) => "draws",
         }
     }
+
+    /// The total of one breakdown row, after the bar.
+    pub(super) fn total(self, total: i128, unit: &str) -> String {
+        match self {
+            Self::Ja => format!("計 {total} {unit}"),
+            Self::En => format!("Total {total} {unit}"),
+        }
+    }
+
+    pub(super) fn breakdown_source(self, source: &str) -> String {
+        match self {
+            Self::Ja => format!("件数の出典：{source}"),
+            Self::En => format!("Counts source: {source}"),
+        }
+    }
 }

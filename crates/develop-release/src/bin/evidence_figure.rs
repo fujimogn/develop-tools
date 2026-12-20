@@ -340,9 +340,10 @@ fn render(input: &str, source: &Path) -> Result<Rendered, String> {
                 render_comparison_without_aa(input, table, &title, &subtitle, &cv)
             }
             Some("match") => render_match(input, table, &title, &subtitle, &cv),
+            Some("breakdown") => render_breakdown(table, &title, &subtitle, &cv),
             Some("layout") => render_layout(table, &title, &subtitle, &cv),
             _ => Err(format!(
-                "{INVALID}: kind must be comparison, comparison-no-aa, match, layout, hub or nested"
+                "{INVALID}: kind must be comparison, comparison-no-aa, match, breakdown, layout, hub or nested"
             )),
         }
     };
@@ -777,13 +778,17 @@ fn render_comparison_without_aa(
 }
 
 fn count_games(table: &DeTable<'_>, key: &str) -> Result<i128, String> {
-    field(table, key)
+    count(field(table, key), key)
+}
+
+fn count(value: Option<&DeValue<'_>>, label: &str) -> Result<i128, String> {
+    value
         .and_then(DeValue::as_integer)
         .filter(|value| value.radix() == 10)
         .and_then(|value| value.as_str().parse::<i64>().ok())
         .filter(|&count| count >= 0)
         .map(i128::from)
-        .ok_or_else(|| format!("{INVALID}: {key} must be a nonnegative decimal integer"))
+        .ok_or_else(|| format!("{INVALID}: {label} must be a nonnegative decimal integer"))
 }
 
 fn confidence_interval(
@@ -952,6 +957,183 @@ fn render_match(
 <text x="32" y="422" font-size="12" fill="{muted}">{source}</text>"##
     )
     .unwrap();
+    Ok(finish(svg))
+}
+
+/// The roles a breakdown category may take, named as in `[theme]`.
+const CATEGORY_ROLES: [(&str, Role); 4] = [
+    ("better", Role::Better),
+    ("neutral", Role::Neutral),
+    ("unchanged", Role::Unchanged),
+    ("worse", Role::Worse),
+];
+
+/// One array of tables whose length is within `range`.
+fn table_array<'a, 'i>(
+    table: &'a DeTable<'i>,
+    key: &str,
+    range: std::ops::RangeInclusive<usize>,
+) -> Result<Vec<&'a DeTable<'i>>, String> {
+    let error = || {
+        format!(
+            "{INVALID}: {key} requires {}–{} tables",
+            range.start(),
+            range.end()
+        )
+    };
+    let items = field(table, key)
+        .and_then(DeValue::as_array)
+        .filter(|items| range.contains(&items.len()))
+        .ok_or_else(error)?;
+    items
+        .iter()
+        .map(|item| item.get_ref().as_table().ok_or_else(error))
+        .collect()
+}
+
+fn render_breakdown(
+    table: &DeTable<'_>,
+    title: &str,
+    subtitle: &str,
+    cv: &Canvas,
+) -> Result<String, String> {
+    allowed_fields(
+        table,
+        "breakdown",
+        &[
+            "kind",
+            "locale",
+            "title",
+            "subtitle",
+            "unit",
+            "categories",
+            "rows",
+            "theme",
+        ],
+    )?;
+    let unit = field_text(table, "unit", 6)?;
+    let mut categories = Vec::new();
+    for category in table_array(table, "categories", 2..=4)? {
+        allowed_fields(category, "categories", &["name", "role"])?;
+        let name = field_text(category, "name", 6)?;
+        let &(role_name, role) = field(category, "role")
+            .and_then(DeValue::as_str)
+            .and_then(|role| CATEGORY_ROLES.iter().find(|(name, _)| *name == role))
+            .ok_or_else(|| {
+                format!("{INVALID}: categories.role must be better, neutral, unchanged or worse")
+            })?;
+        if categories
+            .iter()
+            .any(|(_, other, _): &(String, &str, Role)| *other == role_name)
+        {
+            return Err(format!(
+                "{INVALID}: categories.role {role_name} is used twice; each category needs its own role"
+            ));
+        }
+        categories.push((name, role_name, role));
+    }
+    let mut rows = Vec::new();
+    for row in table_array(table, "rows", 1..=4)? {
+        allowed_fields(row, "rows", &["label", "counts", "note", "source"])?;
+        let label = field_text(row, "label", 20)?;
+        let counts = field(row, "counts")
+            .and_then(DeValue::as_array)
+            .filter(|counts| counts.len() == categories.len())
+            .ok_or_else(|| {
+                format!(
+                    "{INVALID}: rows.counts must list one count for each of the {} categories",
+                    categories.len()
+                )
+            })?
+            .iter()
+            .map(|value| count(Some(value.get_ref()), "rows.counts"))
+            .collect::<Result<Vec<_>, _>>()?;
+        let total = counts.iter().sum::<i128>();
+        if total == 0 {
+            return Err(format!("{INVALID}: rows total must be positive"));
+        }
+        let note = field_text(row, "note", 40)?;
+        let source = display_source(row, "source", "rows.source")?;
+        rows.push((label, counts, total, note, source));
+    }
+
+    // Rows share one scale, so a row with fewer items draws a shorter bar
+    // instead of looking as large as the others.
+    let largest = rows.iter().map(|row| row.2).max().unwrap_or(1);
+    let colors = categories
+        .iter()
+        .map(|&(_, _, role)| cv.color(role))
+        .collect::<Vec<_>>();
+    let [paper, rule, muted, track] =
+        [Role::Paper, Role::Rule, Role::Muted, Role::Track].map(|role| cv.color(role));
+    let height = 244 + 152 * (rows.len() as u32 - 1);
+    let mut svg = start_svg(height, title, subtitle, cv);
+    for (index, (label, counts, total, note, source)) in rows.iter().enumerate() {
+        let y = 114 + 152 * index as u32;
+        let total_label = cv.locale.total(*total, &unit);
+        writeln!(
+            svg,
+            r##"<text x="32" y="{y}" font-size="16" font-weight="600">{label}</text>
+<text x="688" y="{y}" text-anchor="end" font-size="16" font-weight="700">{total_label}</text>
+<rect x="32" y="{}" width="656" height="20" fill="{track}"/>"##,
+            y + 12
+        )
+        .unwrap();
+        let mut start = 0;
+        let mut boundaries = Vec::new();
+        for (&count, color) in counts.iter().zip(&colors) {
+            if count == 0 {
+                continue;
+            }
+            let (left, right) = (bar_width(start, largest), bar_width(start + count, largest));
+            if start > 0 {
+                boundaries.push(32.0 + left);
+            }
+            writeln!(
+                svg,
+                r##"<rect x="{:.2}" y="{}" width="{:.2}" height="20" fill="{color}"/>"##,
+                32.0 + left,
+                y + 12,
+                right - left
+            )
+            .unwrap();
+            start += count;
+        }
+        for x in boundaries {
+            writeln!(
+                svg,
+                r##"<path d="M{x:.2} {}v20" stroke="{paper}" stroke-width="2"/>"##,
+                y + 12
+            )
+            .unwrap();
+        }
+        // The counts are text, so a category with no items is still shown.
+        let mut legend = String::new();
+        for (index, (((name, _, _), &count), color)) in
+            categories.iter().zip(counts).zip(&colors).enumerate()
+        {
+            let gap = if index == 0 { "" } else { r#" dx="18""# };
+            write!(
+                legend,
+                r##"<tspan{gap} fill="{color}">■</tspan> {name} {count}"##
+            )
+            .unwrap();
+        }
+        let source_label = cv.locale.breakdown_source(source);
+        writeln!(
+            svg,
+            r##"<text x="32" y="{}" font-size="14">{legend}</text>
+<text x="32" y="{}" font-size="15">{note}</text>
+<text x="32" y="{}" font-size="12" fill="{muted}">{source_label}</text>"##,
+            y + 56,
+            y + 81,
+            y + 102
+        )
+        .unwrap();
+        if index + 1 < rows.len() {
+            writeln!(svg, r##"<path d="M32 {}H688" stroke="{rule}"/>"##, y + 122).unwrap();
+        }
+    }
     Ok(finish(svg))
 }
 

@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.43] - 2026-12-21
+
+### Changed
+
+- CI installs tools with taiki-e/install-action v2.91.5.
+
+### Added
+
+- `evidence-figure` draws `kind = "breakdown"`: one stacked bar per row with the counts of 2–4 categories (names, order and color roles declared in the TOML), a short note and a source, every category and the row total shown in text even when a count is 0, in both locales and as a light-dark pair.
+
+### Fixed
+
+- `run-heavy-check` stops with exit 2 and a usage hint when the first word is an unknown option (for example `--status`), instead of queueing it as a command; use `run-heavy-check status [--json]`, or put `--` before a command that starts with `-`.
+
 ## [0.6.42] - 2026-12-20
 
 ### Added

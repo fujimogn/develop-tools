@@ -1,0 +1,32 @@
+locale = "en"
+kind = "breakdown"
+title = "Search depth on problem positions"
+subtitle = "32 positions, depth reached in the same time vs the previous version"
+unit = "positions"
+
+[[categories]]
+name = "Deeper"
+role = "better"
+
+[[categories]]
+name = "Same"
+role = "neutral"
+
+[[categories]]
+name = "Shallower"
+role = "worse"
+
+[[rows]]
+label = "10M nodes"
+counts = [23, 9, 0]
+note = "Nodes searched to the same depth: median about 43% fewer"
+source = "docs/experiments/records.md:12-20"
+
+[[rows]]
+label = "3M nodes"
+counts = [23, 9, 0]
+note = "Nodes searched to the same depth: median about 40% fewer"
+source = "docs/experiments/records.md:22-30"
+
+[theme]
+mode = "light-dark"

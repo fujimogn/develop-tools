@@ -1,0 +1,31 @@
+kind = "breakdown"
+title = "問題局面の探索の深さ"
+subtitle = "32 の問題局面・同じ時間で読んだ深さを前版と比べる"
+unit = "局面"
+
+[[categories]]
+name = "深くなった"
+role = "better"
+
+[[categories]]
+name = "同じ"
+role = "neutral"
+
+[[categories]]
+name = "浅くなった"
+role = "worse"
+
+[[rows]]
+label = "1,000 万局面"
+counts = [23, 9, 0]
+note = "同じ深さまでに読む局面は中央値で約 43% 減"
+source = "docs/experiments/records.md:12-20"
+
+[[rows]]
+label = "300 万局面"
+counts = [23, 9, 0]
+note = "同じ深さまでに読む局面は中央値で約 40% 減"
+source = "docs/experiments/records.md:22-30"
+
+[theme]
+mode = "light-dark"

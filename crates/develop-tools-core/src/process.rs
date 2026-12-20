@@ -1,14 +1,14 @@
 //! 子の失敗の組み立て。exit・signal と理由の token はここだけが作る。
 //!
 //! `develop-core` は同じ名前を再公開する。呼び出し側の path は変えない。
-//! process group の停止と signal の記録は子 module の `group` と `signal`。
+//! process group の停止と signal の記録は子 module の `group` と `signal`、子孫ごと止められる
+//! 子の起こし方（Windows は child-tree の Job Object）は `supervised`。
 
 #[cfg(unix)]
 pub mod group;
-#[cfg(windows)]
-pub mod job;
 #[cfg(unix)]
 pub mod signal;
+pub mod supervised;
 
 use std::process::{ExitStatus, Output};
 

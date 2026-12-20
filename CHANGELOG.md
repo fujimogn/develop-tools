@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.42] - 2026-12-20
+
+### Added
+
+- On Windows (MSYS2 or Git for Windows bash), `resolve` uses the tool found on `PATH` when the pinned release has no Windows asset and `DEVELOP_TOOLS_BIN_DIR` is unset, and says so in one line. macOS and Linux still use the pinned release.
+
+### Changed
+
+- `ci-change-scope` now proves root `.env.tpl` and `bunfig.toml` only for Bun 1.5.0 (was 1.4.5); its dotenv auto-load and test discovery were re-checked on Linux. The bundled `.bun-version` is 1.5.0.
+- `child-tree` is raised to 0.2.2, which drops the old `windows-sys` 0.61 from the lockfile.
+- `windows-sys` is raised to 0.101 (used to check whether a process is still running on Windows).
+- Updated Rust dependencies to the latest compatible versions (cc, jobserver, zlib-rs, block-buffer, libc floor).
+- On Windows, child process trees are held with [child-tree](https://github.com/fujimogn/child-tree) v0.1.1 instead of a hand-written Job Object: the child starts suspended and joins the job before it runs, so no descendant can start outside it.
+- On Windows, child-tree moves to 0.2 from crates.io, and a child that exits within its deadline leaves its descendants running, as on Unix; only the waits that stop the group on exit stop them.
+
+### Removed
+
+- The source tree no longer ships `.cargo/config.toml` with `global-min-publish-age`; dependency updates are no longer delayed by publish age.
+
 ## [0.6.41] - 2026-12-19
 
 ### Added

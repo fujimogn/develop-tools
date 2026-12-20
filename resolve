@@ -65,9 +65,33 @@ if [ "${DEVELOP_TOOLS_BIN_DIR+x}" = x ]; then
   exec "$local_binary" "$@"
 fi
 
+# The pinned release has no Windows binaries yet. Under MSYS2 or Git for Windows bash,
+# use the tools already on PATH (<name>.exe or <name>); bin-dir names the directory of
+# develop-tools. Stop as an unsupported target when they are not there.
+windows_path_binary() {
+  for local_binary in "$1.exe" "$1"; do
+    found=$(command -v "$local_binary" 2>/dev/null) || continue
+    case "$found" in
+      /*) [ -f "$found" ] && [ -x "$found" ] && { printf '%s\n' "$found"; return 0; } ;;
+    esac
+  done
+  return 1
+}
+windows_path_tools() {
+  if [ "$bin_dir" -eq 1 ]; then
+    local_binary=$(windows_path_binary develop-tools) || unavailable '対象外の target'
+    printf '%s\n' "${local_binary%/*}"
+    exit 0
+  fi
+  local_binary=$(windows_path_binary "$binary") || unavailable '対象外の target'
+  printf 'develop-tools resolve: 固定版に Windows の実行物が無いため PATH の binary を使用: %s\n' "$local_binary" >&2
+  exec "$local_binary" "$@"
+}
+
 case "$(uname -s 2>/dev/null)/$(uname -m 2>/dev/null)" in
   Linux/x86_64) target=x86_64-unknown-linux-gnu ;;
   Darwin/arm64|Darwin/aarch64) target=aarch64-apple-darwin ;;
+  MSYS_NT-*/*|MINGW*_NT-*/*) windows_path_tools "$@" ;;
   *) unavailable '対象外の target' ;;
 esac
 

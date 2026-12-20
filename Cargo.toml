@@ -9,14 +9,14 @@ members = ["crates/develop-tools-core", "crates/develop-release", "crates/develo
 # 同じ値にする（tools/develop-health/tests/toolchain_contracts.rs が照合する）。tools の build では feature が
 # 統合されるので、食い違っても tools 側では気付けず、公開の build でだけ挙動が変わる。
 [workspace.package]
-version = "0.6.41"
+version = "0.6.42"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT"
 
 [workspace.dependencies]
 getrandom = "0.4"
-libc = "0.2.190"
+libc = "0.2.191"
 regex = "1"
 serde = { version = "1", features = ["derive"] }
 sha2 = "0.11"
@@ -31,9 +31,9 @@ yaml_serde = "0.10"
 # HTTP は blocking の ureq（tools/Cargo.toml と同じ選定）。
 ureq = "3"
 time = { version = "0.3", features = ["formatting"] }
-# Windows の子 process の木を Job Object で止める（develop-tools-core::process::job）。
+# Windows で PID の生存を見る（develop-tools-core::process::is_running）。子の木を止める Job Object は child-tree が持つ。
 # 間接依存で両 lockfile に既にある版。crate は増えない。
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_System_Threading"] }
 
 [workspace.lints.clippy]
 dbg_macro = "warn"

@@ -24,6 +24,9 @@ plist = { workspace = true }
 toml = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
+# 子と子孫を Job Object で止める・手放す（process::supervised）。
+child-tree = "0.2"
+# process::is_running の OpenProcess。
 windows-sys = { workspace = true }
 
 [dev-dependencies]

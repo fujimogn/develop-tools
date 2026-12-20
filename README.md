@@ -31,6 +31,7 @@ Copy `resolve` into the repository and run it from the repository root:
 - The resolver downloads `develop-tools-v<version>-<target>.tar.gz` and `SHA256SUMS` from the `v<version>` Release. The archive must match both the published `SHA256SUMS` line and the `sha256` pinned for the target; any mismatch fails without extracting the archive.
 - Verified binaries are cached in `${XDG_CACHE_HOME:-$HOME/.cache}/develop-tools/<version>/<target>`, and later runs reuse the cache without downloading. `bin-dir` prints that directory instead of running a binary.
 - Set `DEVELOP_TOOLS_BIN_DIR` to use binaries from a local directory instead. The resolver fails if the requested binary is not there.
+- The pinned release has no Windows binaries yet. Under MSYS2 or Git for Windows bash, when `DEVELOP_TOOLS_BIN_DIR` is unset, the resolver uses `<name>.exe` or `<name>` found on `PATH` (`bin-dir` prints the directory of `develop-tools`), and stops as an unsupported target when the tool is not there.
 - When the tools cannot be fetched (no network, a missing asset or an unsupported target), `pre-commit` prints a notice and skips the check so that CI checks it instead. `pre-push`, `ci` and `release` fail.
 
 The resolver needs `curl`, `tar`, `jq` and `sha256sum` or `shasum`. In GitHub Actions, [`fujimogn/develop-tools-action`](https://github.com/fujimogn/develop-tools-action) runs the same resolver and adds the cache directory to `PATH`.

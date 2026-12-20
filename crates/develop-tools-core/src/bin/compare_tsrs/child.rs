@@ -1,9 +1,11 @@
 use std::io::{self, Read};
 #[cfg(unix)]
-use std::os::unix::process::CommandExt;
-use std::process::{Child, Command, Stdio};
+use std::process::Child;
+use std::process::{Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
+
+use develop_tools_core::process::supervised::{self, SupervisedChild};
 
 const OUTPUT_LIMIT: u64 = 4 * 1024 * 1024;
 
@@ -64,28 +66,21 @@ fn observe_exit(child: &Child, deadline: Instant) -> io::Result<bool> {
 }
 
 pub fn capture(mut command: Command, timeout: Duration) -> Capture {
-    #[cfg(unix)]
-    command.process_group(0);
-    let Ok(mut child) = command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-    else {
+    let Ok(mut child) = supervised::spawn(
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped()),
+    ) else {
         return Capture::failed("spawn_failed");
     };
     let deadline = Instant::now() + timeout;
     let stdout = drain(child.stdout.take().expect("piped stdout"));
     let stderr = drain(child.stderr.take().expect("piped stderr"));
-    let exited = stop_family(&mut child, deadline);
-    let status = child.wait();
-    match exited {
-        Ok(true) => {}
-        Ok(false) => return Capture::failed("timeout"),
+    let status = match stop_family(child, deadline) {
+        Ok(Some(status)) => status,
+        Ok(None) => return Capture::failed("timeout"),
         Err(_) => return Capture::failed("wait_failed"),
-    }
-    let Ok(status) = status else {
-        return Capture::failed("wait_failed");
     };
     let signal = develop_tools_core::process::exit_signal(status);
     let mut capture = Capture {
@@ -113,33 +108,33 @@ pub fn capture(mut command: Command, timeout: Duration) -> Capture {
     capture
 }
 
-/// Wait until `deadline`, then stop the child and every descendant whether it exited or not.
-/// Returns whether the child exited in time. The child stays unreaped for the caller.
+/// Wait until `deadline`, then stop the child and every descendant whether it exited or not,
+/// and reap the child. Returns `Ok(None)` when the deadline passed.
 #[cfg(unix)]
-fn stop_family(child: &mut Child, deadline: Instant) -> io::Result<bool> {
-    let exited = observe_exit(child, deadline);
-    // SAFETY: this is only the new group created by process_group(0). Our child
+fn stop_family(child: SupervisedChild, deadline: Instant) -> io::Result<Option<ExitStatus>> {
+    let mut child = child.into_child();
+    let exited = observe_exit(&child, deadline);
+    // SAFETY: this is only the new group created by supervised::spawn. Our child
     // has not been reaped, so its group ID cannot belong to a different command.
     unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL) };
     if !matches!(exited, Ok(true)) {
         let _ = child.kill();
     }
-    exited
+    let status = child.wait();
+    match exited {
+        Ok(true) => status.map(Some),
+        Ok(false) => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
-/// Windows: the same contract with a Job Object in place of the process group.
+/// Windows: the same contract with child-tree's Job Object in place of the process group.
 #[cfg(windows)]
-fn stop_family(child: &mut Child, deadline: Instant) -> io::Result<bool> {
-    use develop_tools_core::process::job;
-    let job = job::Job::new()?;
-    if let Err(error) = job.assign(child) {
-        let _ = child.kill();
-        return Err(error);
-    }
-    let exited = job::wait_exit(child, deadline.saturating_duration_since(Instant::now()));
-    let _ = job.terminate();
-    if !matches!(exited, Ok(true)) {
-        let _ = child.kill();
-    }
-    exited
+fn stop_family(child: SupervisedChild, deadline: Instant) -> io::Result<Option<ExitStatus>> {
+    supervised::wait_or_terminate(
+        child,
+        || deadline.saturating_duration_since(Instant::now()),
+        true,
+        None,
+    )
 }

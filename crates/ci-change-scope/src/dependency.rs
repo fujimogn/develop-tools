@@ -188,7 +188,7 @@ fn job_field(key: &str, value: &yaml_serde::Value) -> bool {
 const BUN_ENV_TEMPLATE: &str = ".env.tpl";
 // This release only auto-loads the documented dotenv names. Explicit loads
 // still have to pass the command and source proof below.
-const PROVEN_BUN_VERSION: &str = "1.4.5";
+const PROVEN_BUN_VERSION: &str = "1.5.0";
 const BUN_CONFIG: &str = "bunfig.toml";
 const GENERATED_CHECKOUT: &str = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1";
 

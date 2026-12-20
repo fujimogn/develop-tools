@@ -526,6 +526,69 @@ unset FAKE_OS
 [ ! -e "$case_dir/curl.log" ] || fail_test 'unsupported target fetched asset'
 printf 'ok: unsupported target modes\n'
 
+# The pinned release has no Windows binaries yet, so MSYS2 and Git for Windows bash use
+# the tools on PATH (<name>.exe or <name>). The PATH here leaves out the caller's tools.
+windows_bin() {
+  path_tools=$case_dir/local
+  mkdir -p "$path_tools"
+  printf '#!/bin/sh\nprintf "path:%%s\\n" "$*"\n' > "$path_tools/$1"
+  chmod +x "$path_tools/$1"
+}
+fixture windows_msys_exe
+windows_bin "$binary.exe"
+windows_bin develop-tools.exe
+FAKE_OS=MSYS_NT-10.0-26100
+RUN_PATH=$case_dir/fakebin:$case_dir/local
+run_resolver ci 'arg with space'
+[ "$result" -eq 0 ] || fail_test "MSYS2 did not use the tool on PATH: $(cat "$case_dir/stderr")"
+assert_contains "$(cat "$case_dir/stdout")" 'path:arg with space'
+assert_contains "$(cat "$case_dir/stderr")" "$path_tools/$binary.exe"
+run_bin_dir ci
+[ "$result" -eq 0 ] || fail_test "MSYS2 bin-dir did not use the tools on PATH: $(cat "$case_dir/stderr")"
+[ "$(cat "$case_dir/stdout")" = "$path_tools" ] || fail_test 'MSYS2 bin-dir returned an unexpected path'
+unset FAKE_OS RUN_PATH
+[ ! -e "$case_dir/curl.log" ] || fail_test 'MSYS2 fallback fetched asset'
+
+fixture windows_mingw_plain
+windows_bin "$binary"
+FAKE_OS=MINGW64_NT-10.0-26100
+RUN_PATH=$case_dir/fakebin:$case_dir/local
+run_resolver ci
+[ "$result" -eq 0 ] || fail_test "Git for Windows did not use the tool on PATH: $(cat "$case_dir/stderr")"
+assert_contains "$(cat "$case_dir/stdout")" 'path:'
+unset FAKE_OS RUN_PATH
+
+fixture windows_without_tool
+windows_bin other-tool
+FAKE_OS=MSYS_NT-10.0-26100
+RUN_PATH=$case_dir/fakebin:$case_dir/local
+run_resolver pre-commit
+[ "$result" -eq 0 ] || fail_test 'Windows without the tool stopped pre-commit'
+run_resolver ci
+[ "$result" -ne 0 ] || fail_test 'Windows without the tool passed ci'
+assert_contains "$(cat "$case_dir/stderr")" '対象外の target'
+run_bin_dir ci
+[ "$result" -ne 0 ] || fail_test 'Windows bin-dir without develop-tools passed ci'
+unset FAKE_OS RUN_PATH
+[ ! -e "$case_dir/curl.log" ] || fail_test 'Windows without the tool fetched asset'
+
+# mac and Linux keep the pinned release even when the tool is on PATH.
+fixture linux_ignores_path_tool
+windows_bin "$binary"
+RUN_PATH=$case_dir/fakebin:$case_dir/local:$PATH
+run_resolver ci
+[ "$result" -eq 0 ] || fail_test "Linux failed with the tool on PATH: $(cat "$case_dir/stderr")"
+assert_contains "$(cat "$case_dir/stdout")" 'ran:'
+fixture darwin_ignores_path_tool
+windows_bin "$binary"
+FAKE_OS=Darwin FAKE_ARCH=arm64
+RUN_PATH=$case_dir/fakebin:$case_dir/local:$PATH
+run_resolver ci
+unset FAKE_OS FAKE_ARCH RUN_PATH
+[ "$result" -ne 0 ] || fail_test 'Darwin used the tool on PATH instead of the pinned release'
+case "$(cat "$case_dir/stdout")" in *path:*) fail_test 'Darwin ran the tool on PATH' ;; esac
+printf 'ok: only MSYS2 and Git for Windows fall back to the tools on PATH\n'
+
 fixture parallel
 # uutils 0.8.0 can return success after losing mkdir's creation race.
 # Reproduce that result deterministically; only an actual creation emits -v output.

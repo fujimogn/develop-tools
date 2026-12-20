@@ -657,7 +657,7 @@ fn proves_generated_bun_setup_from_tracked_version_inputs() {
     let repo = fixture("console.log('ok');\n");
     let root = repo.path();
     fs::write(root.join(".github/workflows/ci-develop.yml"), BUN_SETUP).unwrap();
-    fs::write(root.join(".config/mise.toml"), "[tools]\nbun = '1.4.5'\n").unwrap();
+    fs::write(root.join(".config/mise.toml"), "[tools]\nbun = '1.5.0'\n").unwrap();
     git(root, &["add", "-A"]);
     let expected = covered(&[
         "bun:1",
@@ -714,7 +714,7 @@ fn proves_generated_bun_setup_from_tracked_version_inputs() {
 
     fs::write(root.join(".github/workflows/ci-develop.yml"), BUN_SETUP).unwrap();
     git(root, &["add", "-A"]);
-    fs::write(root.join(".tool-versions"), "bun 1.4.5\n").unwrap();
+    fs::write(root.join(".tool-versions"), "bun 1.5.0\n").unwrap();
     assert!(check(root, &expected).is_err(), "untracked version file");
     git(root, &["add", "-A"]);
     assert_eq!(check(root, &expected).unwrap(), expected);
@@ -726,10 +726,10 @@ fn proves_generated_bun_setup_from_tracked_version_inputs() {
             .contains("bun_version_conflict")
     );
 
-    fs::write(root.join(".tool-versions"), "bun 1.4.5\n").unwrap();
+    fs::write(root.join(".tool-versions"), "bun 1.5.0\n").unwrap();
     fs::write(
         root.join(".config/mise.toml"),
-        "[tools]\nbun = '1.4.5'\nnode = { version = '26.13.1' }\n",
+        "[tools]\nbun = '1.5.0'\nnode = { version = '26.13.1' }\n",
     )
     .unwrap();
     git(root, &["add", "-A"]);
@@ -759,7 +759,7 @@ fn only_the_pinned_standard_bun_job_can_prove_a_root_env_template() {
     let coverage = root.join("coverage.json");
     let workflow_without_setup = fs::read_to_string(&workflow).unwrap();
     fs::write(&workflow, BUN_SETUP).unwrap();
-    fs::write(&version, "[tools]\nbun = '1.4.5'\n").unwrap();
+    fs::write(&version, "[tools]\nbun = '1.5.0'\n").unwrap();
     fs::write(&template, "BUN_OPTIONS=--preload=./reader.ts\n").unwrap();
     fs::write(root.join("reader.ts"), "readFileSync('TODO.md');\n").unwrap();
     fs::write(
@@ -791,17 +791,17 @@ fn only_the_pinned_standard_bun_job_can_prove_a_root_env_template() {
             "unproven Bun dotenv template",
         ),
         (
-            "[tools]\nbun = '1.4.5'\n",
+            "[tools]\nbun = '1.5.0'\n",
             workflow_without_setup,
             "unproven Bun dotenv template",
         ),
         (
-            "[tools]\nbun = '1.4.5'\n",
+            "[tools]\nbun = '1.5.0'\n",
             BUN_SETUP.replace("bun run test", "bun --env-file=.env.tpl test.ts"),
             "unknown command: bun --env-file=.env.tpl",
         ),
         (
-            "[tools]\nbun = '1.4.5'\n",
+            "[tools]\nbun = '1.5.0'\n",
             format!("{BUN_SETUP}  custom:\n    steps:\n      - run: bun run test\n"),
             "unproven Bun dotenv template",
         ),
@@ -835,7 +835,7 @@ fn discovers_tracked_bun_preload_and_its_static_imports() {
     let config = root.join("bunfig.toml");
     let version = root.join(".config/mise.toml");
     fs::write(&workflow, BUN_SETUP).unwrap();
-    fs::write(&version, "[tools]\nbun = '1.4.5'\n").unwrap();
+    fs::write(&version, "[tools]\nbun = '1.5.0'\n").unwrap();
     let bunfig = r#"
 [install]
 linker = "isolated"

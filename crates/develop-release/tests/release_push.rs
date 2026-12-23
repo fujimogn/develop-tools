@@ -569,7 +569,9 @@ fn declared_prefix_push_preserves_ci_order_and_the_exact_tag_object() {
         let log = log_text(&repo);
         assert!(
             log.find("gh run list").unwrap()
-                < log.find("git push origin refs/tags/release-0.1.1").unwrap(),
+                < log
+                    .find("git push --no-follow-tags origin refs/tags/release-0.1.1")
+                    .unwrap(),
             "{log}"
         );
     }
@@ -636,15 +638,15 @@ fn release_push_checks_each_remote_sha_and_pushes_the_tag_only_after_ci() {
     assert!(gh_line.contains("headBranch"), "{gh_line}");
     assert!(gh_line.contains(&repo.release_sha), "{gh_line}");
     assert!(
-        log.contains("git push origin refs/heads/develop:refs/heads/develop"),
+        log.contains("git push --no-follow-tags origin refs/heads/develop:refs/heads/develop"),
         "{log}"
     );
     assert!(
-        log.contains("git push origin refs/heads/main:refs/heads/main"),
+        log.contains("git push --no-follow-tags origin refs/heads/main:refs/heads/main"),
         "{log}"
     );
     assert!(
-        log.contains("git push origin refs/tags/v0.1.1:refs/tags/v0.1.1"),
+        log.contains("git push --no-follow-tags origin refs/tags/v0.1.1:refs/tags/v0.1.1"),
         "{log}"
     );
     assert_eq!(
@@ -810,7 +812,13 @@ fn release_push_stops_without_gh_and_keeps_the_tag() {
 
 #[test]
 fn release_push_stops_when_gh_is_not_authenticated() {
-    let repo = setup("develop", Workflow::Tracked, ServerHook::None);
+    let repo = setup_tagged(
+        "develop",
+        Workflow::Tracked,
+        ServerHook::None,
+        TagKind::Annotated,
+    );
+    git(&repo.root, &["config", "push.followTags", "true"]);
     let output = run_push(&repo, "auth-fail", true, &[]);
     assert!(!output.status.success());
     let err = text(&output.stderr);

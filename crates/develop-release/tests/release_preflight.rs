@@ -648,7 +648,7 @@ fn release_check_reports_missing_llm_settings_for_an_ai_repo() {
         "{stdout}"
     );
     assert!(stdout.contains("無し"), "{stdout}");
-    assert!(stdout.contains("bin/install-tools"), "{stdout}");
+    assert!(stdout.contains("llm.json の設定を確認"), "{stdout}");
 }
 
 #[test]
@@ -675,7 +675,7 @@ fn release_check_reports_each_llm_settings_field_for_an_ai_repo() {
     assert!(field("forbidden_terms").contains("有り"), "{stdout}");
     assert!(field("internal_names").contains("無し"), "{stdout}");
     assert!(field("usage_ledger").contains("有り"), "{stdout}");
-    assert!(stdout.contains("bin/install-tools"), "{stdout}");
+    assert!(stdout.contains("llm.json の設定を確認"), "{stdout}");
     assert!(
         !stdout.contains("op://vault"),
         "鍵の参照の値は出さない: {stdout}"
@@ -701,7 +701,7 @@ fn release_check_reports_a_settings_file_without_usage_ledger_as_incomplete() {
         .find(|line| line.contains("usage_ledger"))
         .unwrap_or_else(|| panic!("{stdout}"));
     assert!(ledger.contains("無し"), "{stdout}");
-    assert!(stdout.contains("bin/install-tools"), "{stdout}");
+    assert!(stdout.contains("llm.json の設定を確認"), "{stdout}");
 }
 
 #[test]

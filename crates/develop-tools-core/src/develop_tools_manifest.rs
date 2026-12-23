@@ -297,6 +297,8 @@ pub struct Declaration {
     pub tag_prefix: crate::release_tag::TagPrefix,
     /// 文書検査の組の名前。定義と名前の解決は island-docs が持つ。
     pub docs_profile: Option<String>,
+    /// `python.allowed` の path。file か、配下すべてを許す directory。
+    pub python_allowed: Vec<String>,
     pub integration_branch: Option<String>,
     /// 宣言が無ければ空。既定の OS を補わない。
     pub platforms: Vec<Platform>,
@@ -924,10 +926,38 @@ pub fn release_changelog_from_git_log(value: &Value) -> Result<bool, String> {
     }
 }
 
+/// Python を置いてよい path。理由の無い例外は受けない。
+fn python_allowed(value: &Value) -> Result<Vec<String>, String> {
+    let Some(python) = value.get("python") else {
+        return Ok(Vec::new());
+    };
+    python
+        .get("allowed")
+        .and_then(Value::as_array)
+        .ok_or("python.allowed は path と reason の配列でなければなりません")?
+        .iter()
+        .map(|item| {
+            let path = item["path"].as_str().unwrap_or_default();
+            if path.split('/').any(|part| {
+                matches!(part, "" | "." | "..") || part.contains(['*', '?', '[', ']', '\\'])
+            }) {
+                return Err(format!(
+                    "python.allowed の path は repo 相対の file か directory で指定してください: {item}"
+                ));
+            }
+            if item["reason"].as_str().is_none_or(|reason| reason.trim().is_empty()) {
+                return Err(format!("python.allowed の {path} に reason がありません"));
+            }
+            Ok(path.to_owned())
+        })
+        .collect()
+}
+
 pub fn declaration(value: &Value) -> Result<Declaration, String> {
     let object = value.as_object().ok_or("JSON object が必要です")?;
     let integration_branch = optional_string(object, "integrationBranch")?;
     let docs_profile = optional_string(object, "docsProfile")?;
+    let python_allowed = python_allowed(value)?;
     let adr_contract = adr_contract(value)?;
     let ci = ci_declaration(value)?;
     let release = match object.get("release") {
@@ -1069,6 +1099,7 @@ pub fn declaration(value: &Value) -> Result<Declaration, String> {
     Ok(Declaration {
         tag_prefix,
         docs_profile,
+        python_allowed,
         integration_branch,
         platforms,
         platform_check,
@@ -1102,6 +1133,7 @@ fn known_keys(value: &Value) -> bool {
                 | "sha256"
                 | "integrationBranch"
                 | "docsProfile"
+                | "python"
                 | "release"
                 | "platforms"
                 | "platformCheck"
@@ -1112,6 +1144,7 @@ fn known_keys(value: &Value) -> bool {
                 | "fileNames"
         )
     }) || optional_string(object, "docsProfile").is_err()
+        || python_allowed(value).is_err()
         || adr_contract(value).is_err()
         || ci_declaration(value).is_err()
         || object

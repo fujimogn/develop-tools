@@ -52,7 +52,7 @@ impl Bundle {
         let invalid =
             |error: std::io::Error| CheckError::invalid(format!("bundle を作れません: {error}"));
         let temp = tempfile::Builder::new()
-            .prefix("develop-meta-platform-check-")
+            .prefix("release-platform-check-")
             .tempdir()
             .map_err(invalid)?;
         let staging = temp.path().join("repo");

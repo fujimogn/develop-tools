@@ -93,7 +93,8 @@ where
     N: FnMut() -> Duration,
     S: FnMut(Duration),
 {
-    let integration = integration_branch(root).map_err(CheckError::invalid)?;
+    let integration =
+        develop_tools_core::release_integration_branch(root).map_err(CheckError::invalid)?;
     let spec = format!("refs/heads/{integration}");
     let head = git_stdout(root, &["rev-parse", &spec])?;
     let declaration = VersionFiles::declaration_at(root, &head).map_err(CheckError::invalid)?;
@@ -319,25 +320,25 @@ fn report_llm_settings(declaration: &Declaration) {
     };
     if !complete {
         println!(
-            "  欠けた欄があると release は fallback の本文になります。環境側の bin/install-tools で書き直してください"
+            "  欠けた欄がある場合、release は fallback の本文を使うことがあります。上に表示した llm.json の設定を確認し、不足している欄を設定してください"
         );
     }
 }
 
-/// The guarded SHA remains protected from another mini trial until the bump ends.
-pub struct VerifiedMini {
+/// Holds the verified SHA and keeps any mini trial locked until the bump ends.
+pub struct VerifiedPlatforms {
     sha: String,
-    _lock: std::fs::File,
+    _mini_lock: Option<std::fs::File>,
 }
 
-impl VerifiedMini {
+impl VerifiedPlatforms {
     pub fn sha(&self) -> &str {
         &self.sha
     }
 }
 
-/// `release <bump>` が版を書く前の照合。宣言と mini の成功は同じ完全 SHA を基準にする。
-pub fn verify_platforms(root: &Path) -> Result<Option<VerifiedMini>, CheckError> {
+/// `release <bump>` が版を書く前の照合。宣言と各 OS の成功は同じ完全 SHA を基準にする。
+pub fn verify_platforms(root: &Path) -> Result<Option<VerifiedPlatforms>, CheckError> {
     let head = git_stdout(root, &["rev-parse", "HEAD"])?;
     let declaration = VersionFiles::declaration_at(root, &head).map_err(CheckError::invalid)?;
     if declaration.platforms.is_empty() {
@@ -359,9 +360,9 @@ pub fn verify_platforms(root: &Path) -> Result<Option<VerifiedMini>, CheckError>
             declaration.macos_preflight == MacosPreflight::Mini,
         )
         .map(|lock| {
-            Some(VerifiedMini {
+            Some(VerifiedPlatforms {
                 sha: head.clone(),
-                _lock: lock,
+                _mini_lock: Some(lock),
             })
         })
     };
@@ -394,7 +395,10 @@ pub fn verify_platforms(root: &Path) -> Result<Option<VerifiedMini>, CheckError>
     if declaration.macos_preflight.uses_mini() {
         return verify_mini(Some(run.database_id));
     }
-    Ok(None)
+    Ok(Some(VerifiedPlatforms {
+        sha: head,
+        _mini_lock: None,
+    }))
 }
 
 fn github_platforms(declaration: &Declaration) -> Vec<Platform> {
@@ -478,11 +482,6 @@ fn preflight_workflow(declaration: &Declaration) -> Result<String, String> {
     declaration.preflight_workflow.clone().ok_or_else(|| {
         "版固定 file（.config/develop-tools.json、移行中は旧い .develop-tools.json）に release.preflightWorkflow がありません".to_owned()
     })
-}
-
-fn integration_branch(root: &Path) -> Result<String, String> {
-    Ok(develop_tools_core::release_integration_branch(root)?
-        .unwrap_or_else(|| develop_tools_core::RELEASE_BRANCH.to_owned()))
 }
 
 fn remote_head(root: &Path, spec: &str) -> Result<String, String> {

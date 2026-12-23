@@ -3169,3 +3169,137 @@ fn path_references_beyond_a_symlink_do_not_stop_the_check() {
         "{err}"
     );
 }
+
+/// Python の規則だけの行を取り出す。
+fn python_findings(out: &Output) -> Vec<String> {
+    stderr(out)
+        .lines()
+        .filter(|line| line.contains("[python]"))
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn python_sources_fail_in_every_mode_and_profile() {
+    for profile in ["", r#"{"docsProfile":"public-independent"}"#] {
+        let dir = island_repo(None);
+        let root = dir.path();
+        if !profile.is_empty() {
+            write(root, ".config/develop-tools.json", profile);
+        }
+        git(root, &["add", "."]);
+        git(root, &["commit", "-qm", "base"]);
+        let base = head(root);
+        write(root, "tests/fixtures/peer.py", "print(1)\n");
+        write(root, "docs/notes.pyx", "not python source\n");
+        git(root, &["add", "."]);
+        for args in [["--tracked"], ["--staged"]] {
+            let out = run(root, &args);
+            assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+            let found = python_findings(&out);
+            assert_eq!(found.len(), 1, "{found:?}");
+            assert!(found[0].contains("tests/fixtures/peer.py"), "{found:?}");
+            assert!(found[0].contains("python.allowed"), "{found:?}");
+        }
+        git(root, &["commit", "-qm", "add"]);
+        let out = run(root, &["--range", &base, &head(root)]);
+        assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+        assert_eq!(python_findings(&out).len(), 1);
+    }
+}
+
+#[test]
+fn python_exceptions_cover_the_declared_file_or_directory_only() {
+    let dir = island_repo(None);
+    let root = dir.path();
+    write(root, "bench/score.py", "");
+    write(root, "bench-extra/score.py", "");
+    write(root, "scripts/one.py", "");
+    write(root, "scripts/two.py", "");
+    write(
+        root,
+        ".config/develop-tools.json",
+        r#"{"python":{"allowed":[
+            {"path":"bench","reason":"上流の採点が Python"},
+            {"path":"scripts/one.py","reason":"連携先の言語"}
+        ]}}"#,
+    );
+    git(root, &["add", "."]);
+    let out = run(root, &["--tracked"]);
+    let found = python_findings(&out);
+    assert_eq!(found.len(), 2, "{}", stderr(&out));
+    assert!(found[0].contains("bench-extra/score.py"), "{found:?}");
+    assert!(found[1].contains("scripts/two.py"), "{found:?}");
+
+    // 例外を消しただけの差分でも、残った Python を報告する。
+    git(root, &["commit", "-qm", "base"]);
+    write(root, ".config/develop-tools.json", "{}");
+    git(root, &["add", "."]);
+    assert_eq!(python_findings(&run(root, &["--staged"])).len(), 4);
+}
+
+#[test]
+fn python_exceptions_need_a_repo_path_and_a_reason() {
+    for allowed in [
+        r#"[{"path":"a.py"}]"#,
+        r#"[{"path":"a.py","reason":" "}]"#,
+        r#"[{"path":".","reason":"全部"}]"#,
+        r#"[{"path":"../a.py","reason":"外"}]"#,
+        r#"[{"path":"*.py","reason":"glob"}]"#,
+        r#"["a.py"]"#,
+        r#"{}"#,
+    ] {
+        let dir = island_repo(None);
+        let root = dir.path();
+        write(
+            root,
+            ".config/develop-tools.json",
+            &format!(r#"{{"python":{{"allowed":{allowed}}}}}"#),
+        );
+        git(root, &["add", "."]);
+        let out = run(root, &["--tracked"]);
+        assert_eq!(out.status.code(), Some(2), "{allowed}: {}", stderr(&out));
+        assert!(stderr(&out).contains("python.allowed"), "{}", stderr(&out));
+    }
+}
+
+#[test]
+fn python_in_an_external_skill_needs_a_valid_provenance_record() {
+    let dir = island_repo(None);
+    let root = dir.path();
+    let record = format!(
+        "# Upstream provenance\n\n```json\n{{\"name\":\"vendored\",\"repository\":\"https://github.com/example/skills\",\"path\":\"skills/vendored\",\"commit\":\"{}\"}}\n```\n",
+        "a".repeat(40)
+    );
+    write(root, ".claude/skills/vendored/UPSTREAM.md", &record);
+    write(root, ".claude/skills/vendored/scripts/run.py", "");
+    write(root, ".claude/skills/own/scripts/run.py", "");
+    git(root, &["add", "."]);
+    let out = run(root, &["--tracked"]);
+    let found = python_findings(&out);
+    assert_eq!(found.len(), 1, "{}", stderr(&out));
+    assert!(found[0].contains(".claude/skills/own/"), "{found:?}");
+
+    // 記録だけを消す・壊す差分でも、例外を失った Python を報告する。
+    git(root, &["commit", "-qm", "base"]);
+    let base = head(root);
+    for broken in [None, Some("# Upstream provenance\n")] {
+        let path = ".claude/skills/vendored/UPSTREAM.md";
+        match broken {
+            None => git(root, &["rm", "-q", path]),
+            Some(text) => {
+                write(root, path, text);
+                git(root, &["add", path]);
+            }
+        }
+        let found = python_findings(&run(root, &["--staged"]));
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(
+            found[0].contains("skills/vendored/scripts/run.py"),
+            "{found:?}"
+        );
+    }
+    git(root, &["commit", "-qm", "break"]);
+    let found = python_findings(&run(root, &["--range", &base, &head(root)]));
+    assert_eq!(found.len(), 1, "{found:?}");
+}

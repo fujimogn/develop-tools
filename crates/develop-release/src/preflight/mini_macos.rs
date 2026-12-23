@@ -15,6 +15,16 @@ mod direct;
 pub(super) use bundle::Bundle;
 
 const SCRIPT: &str = include_str!("mini-macos.sh");
+fn script() -> String {
+    let resolver = develop_tools_core::bun_version::fallback_command();
+    SCRIPT.replace(
+        "__BUN_VERSION_RESOLVER__",
+        &format!("'{}'", resolver.replace('\'', "'\\''")),
+    )
+}
+
+#[cfg(test)]
+mod bun_tests;
 /// The ssh destination when the caller does not choose one.
 const DEFAULT_HOST: &str = "mini";
 const TARGET: &str = "aarch64-apple-darwin";
@@ -484,7 +494,7 @@ fn execute(
     let started = std::str::from_utf8(MINI_STARTED)
         .expect("ASCII frame")
         .trim_end_matches('\n');
-    let script = format!("printf '%s\\n' '{started}' || exit 74\n{SCRIPT}");
+    let script = format!("printf '%s\\n' '{started}' || exit 74\n{}", script());
     let escaped_script = script.replace('\\', "\\\\").replace('\n', "\\n");
     let script = format!("\"$(printf '%b' {})\"", quote(&escaped_script));
     let base = bundle.map_or("-", |bundle| bundle.base.as_str());
@@ -647,6 +657,9 @@ impl ResultFromMini {
             return false;
         }
         let mut expected = BTreeSet::new();
+        if plan.bun {
+            expected.insert((".", "bun"));
+        }
         if plan.command.is_some() {
             expected.insert((".", "command"));
         } else {

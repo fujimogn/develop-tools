@@ -16,7 +16,7 @@ use super::lifecycle::{
     unrecorded_may_own_image,
 };
 use super::store::{self, Callback, Disk, Record, Reservation};
-use super::{Budget, DiskOps};
+use super::{Budget, DiskOps, Volume};
 use crate::test_ramdisk::deadline::Deadline;
 use crate::test_ramdisk::{MAX_SIZE_MIB, Reason};
 
@@ -356,7 +356,7 @@ fn describe_unrecorded(path: PathBuf, may_own: &Result<bool, String>) -> Entry {
             ..entry
         },
         Err(error) => Entry {
-            next_run: "recovers",
+            next_run: "cannot_recover",
             detail: format!("{error}; the next run observes it again"),
             ..entry
         },
@@ -441,7 +441,7 @@ fn describe(
         }
         Standing::Abandoned => {
             entry.standing = "abandoned";
-            let (observed, next_run, detail) = abandoned(state, survey);
+            let (observed, next_run, detail) = abandoned(&entry.path, state, survey);
             entry.disk = observed;
             entry.next_run = next_run;
             entry.detail = detail;
@@ -452,6 +452,7 @@ fn describe(
 
 /// What the next run's recovery would find, observed without changing it.
 fn abandoned(
+    run_dir: &Path,
     state: &Reservation,
     survey: &Survey<'_, impl DiskOps>,
 ) -> (&'static str, &'static str, String) {
@@ -465,9 +466,31 @@ fn abandoned(
     let unknown = |error: String| {
         (
             "unknown",
-            "recovers",
+            "cannot_recover",
             format!("{error}; the next run observes it again"),
         )
+    };
+    let attached = |volume: &Volume| match disk.observe_unused_volume(
+        volume,
+        &run_dir.join("mount"),
+        deadline,
+    ) {
+        Ok(()) => (
+            "present",
+            "recovers",
+            format!(
+                "{} appears unused; the next run verifies it again before detaching",
+                volume.raw
+            ),
+        ),
+        Err(error) => (
+            "present",
+            "cannot_recover",
+            format!(
+                "{error}; the next run checks whether {} can be detached",
+                volume.raw
+            ),
+        ),
     };
     match &state.disk {
         Disk::NotAttempted => ("none", "recovers", "its run exited before attaching; the next run forgets it".into()),
@@ -479,7 +502,7 @@ fn abandoned(
         Disk::Raw(raw) => match absence.of(raw) {
             Ok(true) => ("gone", "recovers", format!("{raw} is gone; the next run forgets it")),
             Ok(false) => match disk.named_volume(raw, &state.name, deadline) {
-                Ok(Some(_)) => ("present", "recovers", format!("{raw} holds this run's APFS volume; the next run verifies and detaches it")),
+                Ok(Some(volume)) => attached(&volume),
                 Ok(None) => ("present", "cannot_recover", format!("{raw} is present without this run's APFS volume, so it cannot be bound to this run. Restart, or detach {raw} by hand after checking it")),
                 Err(error) => unknown(error),
             },
@@ -487,7 +510,7 @@ fn abandoned(
         },
         Disk::Volume(volume) | Disk::Mounted(volume) => match absence.of(&volume.raw) {
             Ok(true) => ("gone", "recovers", format!("{} is gone; the next run forgets it", volume.raw)),
-            Ok(false) => ("present", "recovers", format!("{} is still attached; the next run verifies the volume is unused and detaches it", volume.raw)),
+            Ok(false) => attached(volume),
             Err(error) => unknown(error),
         },
     }

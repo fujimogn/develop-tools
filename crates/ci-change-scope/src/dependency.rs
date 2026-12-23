@@ -955,7 +955,11 @@ pub fn check(root: &Path, covered: &BTreeSet<String>) -> Result<BTreeSet<String>
             return Err(format!("unresolved execution configuration: {path}"));
         }
     }
-    let declaration: Value = serde_json::from_str(&tree.read(".config/develop-tools.json")?)
+    let manifest = develop_tools_core::develop_tools_manifest::locate_in(|path| {
+        Ok(tree.files.contains(path))
+    })?
+    .ok_or("missing CI declaration")?;
+    let declaration: Value = serde_json::from_str(&tree.read(manifest)?)
         .map_err(|e| format!("invalid CI declaration: {e}"))?;
     let ci = declaration
         .get("ci")

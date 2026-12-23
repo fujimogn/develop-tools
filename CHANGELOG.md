@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-22
+
+### Added
+
+- `develop-docs-check` rejects tracked `.py` files in every docs profile. Declare exceptions with a path and a reason in `python.allowed` in `.config/develop-tools.json`. Skills with a valid `UPSTREAM.md` record are exempt.
+
+### Fixed
+
+- Reclaim resolver cache locks held by zombie processes on macOS and Linux while preserving locks held by running or stopped processes.
+- Release pushes keep annotated tags local until required CI checks pass, and version bumps stay bound to the commit verified by platform checks.
+- README examples use the current `.config/develop-tools.json` manifest path.
+- Report heavy-check command start failures separately from slot errors, retain RAM reservations when safe recovery cannot be confirmed, and reject symlinked standalone figure outputs.
+- Release commands point to the local LLM settings for fallback recovery and use a neutral platform-check bundle prefix. Local tool version warnings use the same version format as release tags.
+- Validate heavy-check admission and RAM disk budgets independently, and reject conflicting or retired manifest locations consistently in file-name checks, CI dependency checks, and changelog migration.
+- Mini macOS preflight prepares the repository's pinned Bun version before setup when `platformCheck.bun` is enabled.
+- `resolve bin-dir` restores a cached release when any of its executables is missing.
+
 ## [0.6.43] - 2026-12-21
 
 ### Changed

@@ -163,6 +163,20 @@ fn refuses_a_symbolic_output_and_preserves_a_hard_linked_source() {
     assert!(run(root, &["check-dir", "."]).status.success());
 }
 
+#[cfg(unix)]
+#[test]
+fn check_dir_rejects_a_symbolic_single_output() {
+    let directory = tempdir().unwrap();
+    let root = directory.path();
+    fs::write(root.join("latency.toml"), COMPARISON).unwrap();
+    assert!(run(root, &["latency.toml", "latency.svg"]).status.success());
+    fs::rename(root.join("latency.svg"), root.join("rendered")).unwrap();
+    std::os::unix::fs::symlink("rendered", root.join("latency.svg")).unwrap();
+    let result = run(root, &["check-dir", "."]);
+    assert_eq!(result.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&result.stderr).contains("regular output file"));
+}
+
 const NO_AA: &str = r#"
 kind = "comparison-no-aa"
 title = "陶都 v0.3.0 の対局記録の保持"

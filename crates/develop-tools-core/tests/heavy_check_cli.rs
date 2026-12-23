@@ -22,6 +22,20 @@ fn cli(ci: bool) -> Command {
 }
 
 #[test]
+fn payload_start_error_is_distinct_from_slot_failure() {
+    let home = support::fixture();
+    let missing = home.path().join("missing-command");
+    for mut command in [cli(true), fixture_cli(home.path(), false)] {
+        let output = command.arg("--").arg(&missing).output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(127), "{stderr}");
+        assert!(stderr.contains("payload_start_failed"), "{stderr}");
+        assert!(stderr.contains("os error"), "{stderr}");
+        assert!(!stderr.contains("lock unavailable"), "{stderr}");
+    }
+}
+
+#[test]
 fn local_75_maps_to_one_but_ci_preserves_75() {
     let home = support::fixture();
     for (ci, expected) in [(false, 1), (true, 75)] {
@@ -63,6 +77,18 @@ fn child_parallelism_defaults_to_eight_and_preserves_explicit_values() {
             expected,
         );
     }
+}
+
+#[test]
+fn invalid_ramdisk_budget_does_not_block_an_ordinary_check() {
+    let home = support::fixture();
+    let config = home.path().join(".config/develop-tools");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(
+        config.join("heavy-check-slot.json"),
+        r#"{"slots":1,"cargoBuildJobs":4,"nextestTestThreads":6,"testRamdiskMib":"invalid","testRamdiskVolumes":0}"#,
+    ).unwrap();
+    assert_child_parallelism(fixture_cli(home.path(), false), None, None, None, "4:6:6");
 }
 
 #[test]

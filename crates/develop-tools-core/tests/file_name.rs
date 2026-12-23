@@ -47,6 +47,42 @@ fn commit_fixture(root: &Path) {
 }
 
 #[test]
+fn manifest_placement_is_checked_in_the_selected_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    git(root, &["init", "-q"]);
+    write(root, ".config/develop-tools.json", "{}");
+    git(root, &["add", "."]);
+    commit_fixture(root);
+    write(root, ".develop-tools.json", "{}");
+    // An untracked legacy file does not change the index's configuration.
+    assert!(cli(root, &["check", "--tracked"]).status.success());
+    git(root, &["add", "."]);
+    commit_fixture(root);
+    for args in [
+        vec!["check", "--staged"],
+        vec!["check", "--tracked"],
+        vec!["check", "--range", "HEAD^", "HEAD"],
+    ] {
+        let out = cli(root, &args);
+        assert!(!out.status.success(), "{args:?}: {out:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("manifest_duplicated"),
+            "{out:?}"
+        );
+    }
+    git(root, &["rm", ".config/develop-tools.json"]);
+    for mode in ["--staged", "--tracked"] {
+        let out = cli(root, &["check", mode]);
+        assert!(!out.status.success(), "{out:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("manifest_legacy"),
+            "{out:?}"
+        );
+    }
+}
+
+#[test]
 fn range_checks_only_changed_names_with_configuration_from_head() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

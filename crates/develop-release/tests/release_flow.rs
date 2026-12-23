@@ -1333,6 +1333,10 @@ case "$1 ${2-}" in
       macos-only:*) jobs="$(job 901 'ci / platform (linux)' failure),$(job 902 'ci / platform (macos)' success)" ;;
       bare:*) jobs="$(job 901 'platform (linux)' success),$(job 902 'platform (macos)' success)" ;;
       twice:*) jobs="$green,$(job 903 'other / platform (macos)' success)" ;;
+      moved-head:*)
+        git commit --allow-empty -qm 'concurrent integration commit' || exit 2
+        jobs="$green"
+        ;;
       *) jobs="$green" ;;
     esac
     printf '{"jobs":[%s]}\n' "$jobs"
@@ -1467,6 +1471,29 @@ fn release_bumps_when_every_declared_platform_job_is_green() {
     assert!(
         !calls.iter().any(|line| line.starts_with("gh workflow run")),
         "版上げは dispatch しない: {calls:?}"
+    );
+}
+
+#[test]
+fn release_refuses_when_head_moves_during_github_preflight() {
+    let repo = platform_repo(Some(r#"["linux"]"#));
+    let root = repo.fixture.path();
+    let checked = git(root, &["rev-parse", "HEAD"]);
+
+    let output = release_with_platforms(&repo, "moved-head");
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stderr}");
+    assert!(stderr.contains("検査済みの SHA"), "{stderr}");
+    assert_eq!(
+        git(root, &["log", "-1", "--format=%s"]),
+        "concurrent integration commit"
+    );
+    assert_eq!(git(root, &["rev-parse", "main"]), checked);
+    assert_eq!(git(root, &["tag", "--list"]), "");
+    assert_eq!(
+        std::fs::read_to_string(root.join("package.json")).unwrap(),
+        "{\"version\":\"1.2.3\"}\n"
     );
 }
 
@@ -2424,6 +2451,7 @@ fn ai_release_without_settings_annotates_with_the_fallback_and_its_reason() {
     let contents = assert_annotated_v124(root, &output);
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("本文: fallback（key_missing）"), "{stdout}");
+    assert!(stdout.contains("llm.json"), "{stdout}");
     let rows = fallback_rows(root);
     assert_eq!(rows.len(), 1);
     assert_fallback_row(&rows[0], "key_missing");

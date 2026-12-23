@@ -102,6 +102,33 @@ impl Fixture {
 }
 
 #[test]
+fn refuses_conflicting_and_legacy_manifest_placement() {
+    let f = Fixture::new();
+    f.changelog("## 2026-11\n- **A（2026-11-01）**: first\n");
+    f.commit("seed");
+    fs::copy(
+        f.root().join(".config/develop-tools.json"),
+        f.root().join(".develop-tools.json"),
+    )
+    .unwrap();
+    let before = fs::read(f.root().join("CHANGELOG.md")).unwrap();
+    let (out, _) = f.check("[]", &[]);
+    assert!(!out.status.success(), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("manifest_duplicated"),
+        "{out:?}"
+    );
+    fs::remove_file(f.root().join(".config/develop-tools.json")).unwrap();
+    let (out, _) = f.check("[]", &[]);
+    assert!(!out.status.success(), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("manifest_legacy"),
+        "{out:?}"
+    );
+    assert_eq!(fs::read(f.root().join("CHANGELOG.md")).unwrap(), before);
+}
+
+#[test]
 fn replays_introduction_and_chooses_first_containing_tag() {
     let f = Fixture::new();
     f.changelog("## 2026-11\n- **A（2026-11-01）**: 最初\n");

@@ -295,6 +295,33 @@ fn settles_then_disappears(root: &Path, dir: &Path, disk: &FakeDisk) {
 }
 
 #[test]
+fn abandoned_mounted_volume_is_counted_until_unused_can_be_confirmed() {
+    let parent = tempfile::tempdir().unwrap();
+    let root = parent.path().join("state");
+    let disk = FakeDisk {
+        detach_fails: true,
+        ..Default::default()
+    };
+    assert_ne!(supervise(&options("exit 0"), &root, &disk), 0);
+    let dir = only_run(&root);
+    orphan(&dir);
+    age(&dir, lifecycle::SETTLE + Duration::from_secs(1));
+    for disk in [
+        disk,
+        FakeDisk {
+            absence_fails: true,
+            ..Default::default()
+        },
+    ] {
+        let report = super::super::status::collect(&root, &disk).unwrap();
+        assert_eq!(report.exit_code(), 4);
+        let value = serde_json::to_value(report).unwrap();
+        assert_eq!(single(&value)["next_run"], "cannot_recover", "{value:#}");
+        assert_eq!(value["held_reservations"], 1, "{value:#}");
+    }
+}
+
+#[test]
 fn a_detach_that_timed_out_is_reported_until_recovered() {
     let parent = tempfile::tempdir().unwrap();
     let root = parent.path().join("state");

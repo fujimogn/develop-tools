@@ -18,7 +18,7 @@ use crate::git::{Entry, Repo};
 use crate::links::{self, BrokenLink, Snapshot};
 use crate::records::FindingKind;
 use crate::rules::{Profile, Rule, RuleFinding};
-use crate::{adr, docs, emoji, openspec, path_refs, records, retired};
+use crate::{adr, docs, emoji, openspec, path_refs, python, records, retired};
 
 /// 見る範囲。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,6 +35,10 @@ pub enum Mode {
 #[derive(Debug, Default)]
 pub struct Input {
     pub profile: Profile,
+    /// tracked の `.py`。
+    pub python: Vec<String>,
+    /// Python を置いてよい path の宣言。
+    pub python_allowed: Vec<String>,
     /// GitHub の `owner/name`。定数表の repo 行を選ぶ。
     pub repo: Option<String>,
     pub snapshot: Snapshot,
@@ -206,6 +210,9 @@ pub fn run(repo: &Repo, mut mode: Mode) -> Result<Outcome, String> {
     }
     let mut to_read = Vec::new();
     for entry in &entries {
+        if python::is_source(&entry.path) {
+            input.python.push(entry.path.clone());
+        }
         let wanted = entry.path.ends_with(MARKDOWN_EXTENSION)
             || is_package_path(&entry.path)
             || limit_paths.contains(entry.path.as_str())
@@ -228,6 +235,7 @@ pub fn run(repo: &Repo, mut mode: Mode) -> Result<Outcome, String> {
             input.profile = Profile::from_name(declared.docs_profile.as_deref())
                 .map_err(|error| format!("{}: {error}", entry.path))?;
             input.changelog_stamp = declared.changelog_stamp;
+            input.python_allowed.clone_from(&declared.python_allowed);
             input.changelog_from_git_log = declared.changelog_from_git_log;
             input.changelog_format = declared.changelog_format;
             input.changelog_language = declared.changelog_language();
@@ -372,7 +380,8 @@ fn evaluate_with_record_layout_kind(input: &Input, record_layout_kind: FindingKi
     let as_error = |finding| (FindingKind::Error, finding);
     let before_records: [fn(&Input) -> Vec<RuleFinding>; 3] =
         [docs::check, adr::check, openspec::check];
-    let after_records: [fn(&Input) -> Vec<RuleFinding>; 2] = [emoji::check, retired::check];
+    let after_records: [fn(&Input) -> Vec<RuleFinding>; 3] =
+        [emoji::check, retired::check, python::check];
     // 本文の path は、この差分が消した・動かした path を指すときだけ error にする。それ以外（前からの
     // 欠落、他 repo の path の書き方、--tracked）は warning にして、版を上げた子 repo を止めない。
     // 撤去・否定を説明する行と、ignore を判定できなかった参照も warning。

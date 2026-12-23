@@ -11,7 +11,18 @@ asset=develop-tools-v$version-$target.tar.gz
 root=$(mktemp -d "${TMPDIR:-/tmp}/develop-meta-resolve-test.XXXXXXXX") || exit 1
 trap 'cleanup' 0
 
+finish_lock_owner() {
+  [ -n "${lock_parent_pid:-}" ] || return 0
+  if [ "${lock_owner_resumed:-0}" -eq 0 ] && [ -s "$lock_owner_file" ]; then
+    kill -CONT "$(cat "$lock_owner_file")" 2>/dev/null || :
+  fi
+  kill -CONT "$lock_parent_pid" 2>/dev/null || :
+  wait "$lock_parent_pid" 2>/dev/null || :
+  lock_parent_pid=
+}
+
 cleanup() {
+  finish_lock_owner
   if [ -n "${server_pid:-}" ]; then
     kill "$server_pid" 2>/dev/null || :
     wait "$server_pid" 2>/dev/null || :
@@ -24,8 +35,10 @@ cleanup() {
       "$case_dir"/fakebin/* "$case_dir"/restricted/* "$case_dir"/local/* \
       "$case_dir"/cache/develop-tools/$version/$target/* \
       "$case_dir"/cache/develop-tools/$version/$target/.sha256 \
+      "$case_dir"/cache/develop-tools/$version/$target/.binaries \
       "$case_dir"/cache/develop-tools/$other_version/$target/* \
       "$case_dir"/cache/develop-tools/$other_version/$target/.sha256 \
+      "$case_dir"/cache/develop-tools/$other_version/$target/.binaries \
       "$case_dir"/cache/develop-tools/.manifest-$target-* \
       "$case_dir"/cache/develop-tools/$version/$target.lock/pid \
       "$case_dir"/state/mise/tracked-configs/* \
@@ -285,6 +298,65 @@ run_resolver ci
 assert_contains "$(cat "$case_dir/stderr")" '取得できません'
 printf 'ok: lock timeout modes\n'
 
+wait_for_process_state() {
+  state_deadline=$(( $(date +%s) + 5 ))
+  while [ "$(date +%s)" -lt "$state_deadline" ]; do
+    process_state=$(LC_ALL=C ps -o stat= -p "$1" 2>/dev/null) || return 1
+    case "$process_state" in "$2"*) return 0 ;; esac
+    /bin/sleep 0.02
+  done
+  return 1
+}
+
+case "$(uname -s)" in
+  Darwin|Linux)
+    fixture zombie_lock
+    lock=$case_dir/cache/develop-tools/$version/$target.lock
+    mkdir -p "$lock"
+    lock_owner_file=$case_dir/fakebin/lock-owner
+    # Stop the parent before letting its stopped child exit, so it cannot reap it.
+    sh -c '
+      sh -c '"'"'kill -STOP "$$"; exit 0'"'"' &
+      printf "%s\n" "$!" > "$1"
+      kill -STOP "$$"
+      wait "$!"
+    ' lock-parent "$lock_owner_file" &
+    lock_parent_pid=$!
+    lock_owner_resumed=0
+    wait_for_process_state "$lock_parent_pid" T || fail_test 'fixture parent did not stop'
+    lock_owner_pid=$(cat "$lock_owner_file")
+    wait_for_process_state "$lock_owner_pid" T || fail_test 'fixture lock owner did not stop'
+    printf '%s\n' "$lock_owner_pid" > "$lock/pid"
+
+    run_resolver ci
+    [ "$result" -ne 0 ] || fail_test 'stopped lock owner was treated as stale'
+    assert_contains "$(cat "$case_dir/stderr")" 'cache の待機が時間切れです'
+    [ "$(cat "$lock/pid")" = "$lock_owner_pid" ] || fail_test 'stopped owner lock was changed'
+
+    kill -CONT "$lock_owner_pid" || fail_test 'could not resume fixture lock owner'
+    lock_owner_resumed=1
+    wait_for_process_state "$lock_owner_pid" Z || fail_test 'fixture lock owner did not become a zombie'
+    kill -0 "$lock_owner_pid" || fail_test 'fixture zombie PID did not survive kill -0'
+
+    # Unsupported ps options must preserve the existing kill -0 behavior.
+    printf '#!/bin/sh\nexit 1\n' > "$case_dir/fakebin/ps"
+    chmod +x "$case_dir/fakebin/ps"
+    run_resolver ci
+    [ "$result" -ne 0 ] || fail_test 'unavailable ps caused a lock to be reclaimed'
+    assert_contains "$(cat "$case_dir/stderr")" 'cache の待機が時間切れです'
+    [ "$(cat "$lock/pid")" = "$lock_owner_pid" ] || fail_test 'lock changed when ps was unavailable'
+    rm -f "$case_dir/fakebin/ps"
+
+    run_resolver ci arg
+    [ "$result" -eq 0 ] || fail_test "zombie lock was not reclaimed: $(cat "$case_dir/stderr")"
+    assert_contains "$(cat "$case_dir/stdout")" 'ran:arg'
+    [ ! -d "$lock" ] || fail_test 'zombie lock directory remained'
+    finish_lock_owner
+    printf 'ok: stopped and unobservable owners are kept and zombie locks are reclaimed\n'
+    ;;
+esac
+
+
 for format in text binary; do
   fixture "sums_$format"
   if [ "$format" = binary ]; then
@@ -298,6 +370,8 @@ done
 printf 'ok: SHA256SUMS formats and curl options\n'
 
 fixture bin_dir
+cp "$case_dir/payload/$binary" "$case_dir/payload/another-tool"
+pack_payload "$binary" another-tool
 run_bin_dir ci
 [ "$result" -eq 0 ] || fail_test "bin-dir download failed: $(cat "$case_dir/stderr")"
 [ "$(cat "$case_dir/stdout")" = "$case_dir/cache/develop-tools/$version/$target" ] || fail_test 'bin-dir returned an unexpected path'
@@ -306,6 +380,15 @@ run_bin_dir ci
 [ "$(wc -l < "$case_dir/curl.log")" -eq 2 ] || fail_test 'bin-dir fetched the cache twice'
 [ "$(cat "$case_dir/stdout")" = "$case_dir/cache/develop-tools/$version/$target" ] || fail_test 'bin-dir cache hit returned an unexpected path'
 printf 'ok: verified bin-dir output without executing a tool\n'
+
+cache_dir=$(cat "$case_dir/stdout")
+rm "$cache_dir/another-tool"
+run_bin_dir ci
+[ "$result" -eq 0 ] || fail_test "bin-dir cache repair failed: $(cat "$case_dir/stderr")"
+[ "$(cat "$case_dir/stdout")" = "$cache_dir" ] || fail_test 'bin-dir repair returned an unexpected path'
+[ -x "$cache_dir/another-tool" ] || fail_test 'bin-dir returned a cache with a missing executable'
+[ "$(wc -l < "$case_dir/curl.log")" -eq 4 ] || fail_test 'bin-dir did not fetch the missing executable'
+printf 'ok: bin-dir repairs an incomplete cache\n'
 
 fixture replace_cache
 cache_dir=$case_dir/cache/develop-tools/$version/$target

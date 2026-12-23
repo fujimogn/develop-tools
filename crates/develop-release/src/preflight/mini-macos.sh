@@ -187,8 +187,24 @@ probe_cargo() {
     infra_failure host_toolchain
   fi
 }
-# Match the hosted order: pre-build first, then the declared setup and tests.
-if jq -e '.platformCheck.command != null' "$manifest" >/dev/null; then
+prepare_bun() {
+  local version
+  GITHUB_OUTPUT="$logs/bun-version" /bin/bash -c __BUN_VERSION_RESOLVER__ || return
+  IFS= read -r version < "$logs/bun-version" || return
+  version=${version#version=}
+  # Install only the resolved tool, without evaluating the candidate's mise config.
+  run_candidate mise -C / install "bun@$version" >&2 || return
+  run_candidate mise -C / where "bun@$version" > "$logs/bun-install"
+}
+if jq -e '.platformCheck.bun == true' "$manifest" >/dev/null; then
+  run_stage . bun item prepare_bun
+  if [[ $failed == 0 ]]; then
+    IFS= read -r bun_install < "$logs/bun-install" || infra_failure scratch_io
+    export PATH="$bun_install/bin:$PATH"
+  fi
+fi
+# Match the hosted order: tool preparation, pre-build, then setup and tests.
+if [[ $failed == 0 ]] && jq -e '.platformCheck.command != null' "$manifest" >/dev/null; then
   jq -j '.platformCheck.command[] | ., "\u0000"' "$manifest" > "$logs/command" || exit 2
   command_argv=()
   while IFS= read -r -d '' arg; do command_argv+=("$arg"); done < "$logs/command"

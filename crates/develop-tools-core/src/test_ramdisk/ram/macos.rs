@@ -128,6 +128,21 @@ impl DiskOps for MacDisk {
         Ok(())
     }
 
+    fn observe_unused_volume(
+        &self,
+        volume: &Volume,
+        path: &Path,
+        deadline: Deadline,
+    ) -> Result<(), String> {
+        let inventory = plist(HDIUTIL, &["info", "-plist"], deadline)?;
+        require_ram_image(
+            &volume.raw,
+            &[&volume.container, &volume.device],
+            &images(&inventory)?,
+        )?;
+        require_unused_volume(volume, mount_path(path)?, deadline)
+    }
+
     fn release_volume(
         &self,
         volume: &Volume,
@@ -153,21 +168,7 @@ impl DiskOps for MacDisk {
         }
 
         require_ram_image(raw, &devices[1..], &images)?;
-        verify_volume(volume, deadline)?;
-        if mount_state(volume, path)? {
-            let lsof = invoke(
-                LSOF,
-                &["-nP", "-F", "p", "+f", "--", path],
-                Operation::Observe,
-                deadline,
-            )
-            .map_err(|error| error.to_string())?;
-            require_unused(&lsof, path)?;
-        } else {
-            // There is no mounted filesystem for lsof +f to query. Inspect
-            // the image's unmounted block and character devices instead.
-            require_unused_devices(&devices, deadline)?;
-        }
+        require_unused_volume(volume, path, deadline)?;
         timed("detach", || {
             mutate(HDIUTIL, &["detach", &format!("/dev/{raw}")], deadline, mark)
         })?;
@@ -352,6 +353,30 @@ fn verify_volume(volume: &Volume, deadline: Deadline) -> Result<(), String> {
 
 /// Whether `volume` is mounted at `path`. A mount there must be the
 /// recorded volume, read from the mounted filesystem itself.
+fn require_unused_volume(volume: &Volume, path: &str, deadline: Deadline) -> Result<(), String> {
+    let devices = [
+        volume.raw.as_str(),
+        volume.container.as_str(),
+        volume.device.as_str(),
+    ];
+    verify_volume(volume, deadline)?;
+    if mount_state(volume, path)? {
+        let lsof = invoke(
+            LSOF,
+            &["-nP", "-F", "p", "+f", "--", path],
+            Operation::Observe,
+            deadline,
+        )
+        .map_err(|error| error.to_string())?;
+        require_unused(&lsof, path)?;
+    } else {
+        // There is no mounted filesystem for lsof +f to query. Inspect
+        // the image's unmounted block and character devices instead.
+        require_unused_devices(&devices, deadline)?;
+    }
+    Ok(())
+}
+
 fn mount_state(volume: &Volume, path: &str) -> Result<bool, String> {
     let mounted = mount_table(path, Some(&volume.device))?;
     if mounted {

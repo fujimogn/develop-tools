@@ -77,6 +77,30 @@ fn covered(entries: &[&str]) -> BTreeSet<String> {
 }
 
 #[test]
+fn rejects_conflicting_and_legacy_tracked_manifests() {
+    let repo = fixture("console.log('ok');\n");
+    let root = repo.path();
+    let expected = covered(&[
+        "bun:0",
+        "custom:0",
+        "package:package.json:test",
+        "source:test.ts",
+    ]);
+    fs::copy(
+        root.join(".config/develop-tools.json"),
+        root.join(".develop-tools.json"),
+    )
+    .unwrap();
+    assert_eq!(check(root, &expected).unwrap(), expected);
+    git(root, &["add", ".develop-tools.json"]);
+    let error = check(root, &expected).unwrap_err();
+    assert!(error.starts_with("manifest_duplicated"), "{error}");
+    git(root, &["rm", "--cached", ".config/develop-tools.json"]);
+    let error = check(root, &expected).unwrap_err();
+    assert!(error.starts_with("manifest_legacy"), "{error}");
+}
+
+#[test]
 fn derives_entries_independently_and_accepts_a_closed_fixture() {
     let repo = fixture("console.log('ok');\n");
     let expected = covered(&[

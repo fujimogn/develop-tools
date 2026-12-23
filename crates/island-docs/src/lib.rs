@@ -23,6 +23,7 @@ pub mod links;
 pub mod markdown;
 pub mod openspec;
 pub mod path_refs;
+pub mod python;
 pub mod records;
 pub mod retired;
 pub mod rules;

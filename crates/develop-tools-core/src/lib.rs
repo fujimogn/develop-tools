@@ -52,29 +52,19 @@ pub fn is_protected_branch(branch: &str) -> bool {
 
 pub mod freshness {
     //! 手元の binary と repo が固定した版の比較。
+    use crate::release_tag::Version;
     use std::path::Path;
 
     /// 子 repo の固定版より手元の Release binary が古いときだけ案内する。
     /// 固定 file を読めない・形式が不明な場合は hook を止めない。
     pub fn pinned_version_warning(manifest: &Path, local: &str) -> Option<String> {
-        fn version(raw: &str) -> Option<[u64; 3]> {
-            let parts: Vec<_> = raw.split('.').collect();
-            if parts.len() != 3 {
-                return None;
-            }
-            let mut numbers = [0; 3];
-            for (number, part) in numbers.iter_mut().zip(parts) {
-                if part.is_empty() || (part.len() > 1 && part.starts_with('0')) {
-                    return None;
-                }
-                *number = part.parse().ok()?;
-            }
-            Some(numbers)
-        }
         let bytes = std::fs::read(manifest).ok()?;
         let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
         let pinned = value.get("version")?.as_str()?;
-        (version(local)? < version(pinned)?).then(|| {
+        let local_version = local.parse::<Version>().ok()?;
+        let pinned_version = pinned.parse::<Version>().ok()?;
+        let components = |version: Version| (version.major, version.minor, version.patch);
+        (components(local_version) < components(pinned_version)).then(|| {
             format!(
                 "develop tools: 手元の binary {local} は固定版 {pinned} より古いです。固定版の道具を入れ直してください"
             )
@@ -97,6 +87,7 @@ pub mod freshness {
             assert_eq!(pinned_version_warning(&pin, "1.2.3"), None);
             assert_eq!(pinned_version_warning(&pin, "1.3.0"), None);
             assert_eq!(pinned_version_warning(&pin, "bad"), None);
+            assert_eq!(pinned_version_warning(&pin, "1.2.+2"), None);
             std::fs::write(&pin, "not JSON").unwrap();
             assert_eq!(pinned_version_warning(&pin, "1.2.2"), None);
             std::fs::remove_file(&pin).unwrap();
@@ -107,7 +98,7 @@ pub mod freshness {
 
 /// Release の日常統合先。repo の版固定 file だけを読み、file が無ければ失敗する
 /// （置き忘れた repo で main から版を上げないため）。欄が無ければ main。
-pub fn release_integration_branch(repo_root: &Path) -> Result<Option<String>, String> {
+pub fn release_integration_branch(repo_root: &Path) -> Result<String, String> {
     let Some(relative) = develop_tools_manifest::locate(repo_root)? else {
         return Err(format!(
             "{} がありません（{} は退役済み。日常統合先 integrationBranch を宣言してください。main だけで運用するなら {{}} を置けば main 扱い）",
@@ -136,7 +127,7 @@ pub fn release_integration_branch(repo_root: &Path) -> Result<Option<String>, St
             process::ChildFailure::from_output(&output)
         ));
     }
-    Ok(Some(branch))
+    Ok(branch)
 }
 
 /// 継いだ `GIT_*` を落とす。
@@ -179,19 +170,13 @@ mod tests {
             r#"{"integrationBranch":"develop"}"#,
         )
         .unwrap();
-        assert_eq!(
-            release_integration_branch(&repo).unwrap().as_deref(),
-            Some("develop")
-        );
+        assert_eq!(release_integration_branch(&repo).unwrap(), "develop");
         std::fs::write(
             repo.join(develop_tools_manifest::PATH),
             r#"{"version":"0.1.0"}"#,
         )
         .unwrap();
-        assert_eq!(
-            release_integration_branch(&repo).unwrap().as_deref(),
-            Some("main")
-        );
+        assert_eq!(release_integration_branch(&repo).unwrap(), "main");
         std::fs::write(repo.join(develop_tools_manifest::PATH), "null").unwrap();
         assert!(release_integration_branch(&repo).is_err());
     }
@@ -212,10 +197,7 @@ mod tests {
             r#"{"integrationBranch":"develop"}"#,
         )
         .unwrap();
-        assert_eq!(
-            release_integration_branch(dir.path()).unwrap().as_deref(),
-            Some("develop")
-        );
+        assert_eq!(release_integration_branch(dir.path()).unwrap(), "develop");
         std::fs::write(dir.path().join(develop_tools_manifest::LEGACY_PATH), "{}").unwrap();
         let error = release_integration_branch(dir.path()).unwrap_err();
         assert!(error.starts_with("manifest_duplicated"), "{error}");

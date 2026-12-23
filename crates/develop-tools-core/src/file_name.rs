@@ -10,7 +10,7 @@ use std::{
 };
 
 const RULES: &str = include_str!("../../../config/file-name-rules.json");
-const MANIFEST: &str = ".config/develop-tools.json";
+const MANIFEST: &str = crate::develop_tools_manifest::PATH;
 const FILE_NAMES: &str = "fileNames";
 const EXCLUDED_DIRECTORIES: &str = "excludedDirectories";
 const SKILLS_DIRECTORY: &str = ".claude/skills";
@@ -410,8 +410,10 @@ fn settings(
     rules: &[Rule<'_>],
     staged: bool,
 ) -> Result<Settings, String> {
-    let document = if index.contains(Path::new(MANIFEST)) {
-        let bytes = snapshot_blob(repo, Path::new(MANIFEST))?;
+    let manifest =
+        crate::develop_tools_manifest::locate_in(|path| Ok(index.contains(Path::new(path))))?;
+    let document = if let Some(manifest) = manifest {
+        let bytes = snapshot_blob(repo, Path::new(manifest))?;
         serde_json::from_slice::<Value>(&bytes).map_err(|error| format!("{MANIFEST}: {error}"))?
     } else {
         Value::Null
@@ -577,7 +579,8 @@ fn vendored_skill_directories(
     Ok(directories)
 }
 
-fn is_upstream_provenance(bytes: &[u8], name: &str) -> bool {
+/// `UPSTREAM.md` が skill `name` の外部由来を示す記録か。
+pub fn is_upstream_provenance(bytes: &[u8], name: &str) -> bool {
     let Ok(text) = std::str::from_utf8(bytes) else {
         return false;
     };
@@ -651,6 +654,7 @@ fn check(
             "Cargo.toml",
             ":(glob)**/Cargo.toml",
             MANIFEST,
+            crate::develop_tools_manifest::LEGACY_PATH,
             DISTRIBUTION_LEDGER,
             DISTRIBUTED_SKILLS,
             ":(glob).claude/skills/*/UPSTREAM.md",

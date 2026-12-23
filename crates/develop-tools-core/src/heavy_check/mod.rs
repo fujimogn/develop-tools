@@ -107,8 +107,7 @@ const RESULT_FD_ENV: &str = "DEVELOP_HEAVY_CHECK_RESULT_FD";
 #[cfg(any(target_os = "macos", test))]
 #[cfg(unix)]
 pub(crate) fn test_ramdisk_overrides() -> io::Result<(Option<u64>, Option<u64>)> {
-    let admission = Admission::load(&Admission::path(&state::OsAccount)?, false)?;
-    Ok((admission.test_ramdisk_mib, admission.test_ramdisk_volumes))
+    config::ramdisk_overrides(&Admission::path(&state::OsAccount)?)
 }
 
 #[cfg(unix)]
@@ -127,7 +126,7 @@ pub fn run(
                 "host slots from ~/.config/develop-tools/heavy-check-slot.json (OS account home); one slot if missing or unreadable; load is recorded only; warn and run without a slot when safe state cannot be prepared for a new check; GITHUB_ACTIONS=true runs directly",
                 "account cache tickets and locks, plus entry, wait time, one-minute load, and completion in ~/.cache/develop-tools/heavy-check/wait.jsonl; diagnostics on stderr only",
             )
-            .exit("payload code (local 75 maps to 1); signal 128+signal; unavailable 75")
+            .exit("payload code (local 75 maps to 1); signal 128+signal; payload start failure 126/127; slot unavailable 75")
             .render()
         );
         return 0;
@@ -280,9 +279,10 @@ pub fn run(
             let check_ms =
                 monotonic_ms().saturating_sub(start["acquiredMs"].as_u64().unwrap_or(0) as u128);
             eprintln!("completed after {}s; exit={code}", check_ms / 1000);
+            let executed = start["executed"].as_bool().unwrap_or(true);
             let event = json!({"event":"completed", "lockWaitMs":start["lockWaitMs"], "checkMs":check_ms,
-                "rawExit":raw["rawExit"], "rawSignal":raw["rawSignal"].as_i64().or_else(|| (values.len() < 2 && code >= 128).then_some((code-128) as i64)),
-                "result":code, "executed":true, "isolated":start["isolated"], "context":start["context"]});
+                "rawExit":raw["rawExit"], "rawSignal":raw["rawSignal"].as_i64().or_else(|| (executed && values.len() < 2 && code >= 128).then_some((code-128) as i64)),
+                "result":code, "executed":executed, "isolated":start["isolated"], "context":start["context"]});
             wait_log::completed(source, hooks, &start["entry"], &event, false);
             events.emit(event);
         } else {
@@ -566,15 +566,33 @@ fn worker(
     if let Some(inherited) = &inherited {
         inherited.configure_payload(&mut command);
     }
-    let child = supervisor::spawn(&mut command)?;
-    let start_report = json!({"lockWaitMs":wait,"acquiredMs":acquired_tick,"isolated":isolated,"context":context,"entry":entry});
+    let child = supervisor::spawn(&mut command);
+    let executed = child.is_ok();
+    let start_report = json!({"lockWaitMs":wait,"acquiredMs":acquired_tick,"isolated":isolated,"context":context,"entry":entry,"executed":executed});
     if let Some(report) = report.as_mut() {
         writeln!(report, "{start_report}")?;
     }
-    let status = child.wait_with_output()?.status;
-    let raw = status.code();
-    let signal = status.signal();
-    let code = raw.unwrap_or_else(|| 128 + signal.unwrap_or(1));
+    let (raw, signal, code) = match child {
+        Ok(child) => {
+            let status = child.wait_with_output()?.status;
+            let raw = status.code();
+            let signal = status.signal();
+            (
+                raw,
+                signal,
+                raw.unwrap_or_else(|| 128 + signal.unwrap_or(1)),
+            )
+        }
+        Err(error) => {
+            eprintln!("run-heavy-check: payload_start_failed: {error}");
+            let code = if error.kind() == io::ErrorKind::NotFound {
+                127
+            } else {
+                126
+            };
+            (None, None, code)
+        }
+    };
     let result = if !ci && code == 75 { 1 } else { code };
     let end = json!({"rawExit":raw,"rawSignal":signal});
     if let Some(report) = report.as_mut() {
@@ -585,7 +603,7 @@ fn worker(
             clock.now().saturating_sub(acquired).as_secs()
         );
         let event = json!({"event":"completed", "lockWaitMs":wait,"checkMs":clock.now().saturating_sub(acquired).as_millis(),
-            "rawExit":raw,"rawSignal":signal,"result":result,"executed":true,"isolated":isolated,"context":context});
+            "rawExit":raw,"rawSignal":signal,"result":result,"executed":executed,"isolated":isolated,"context":context});
         wait_log::completed(source, hooks, &entry, &event, reused);
         events.emit(event);
     }

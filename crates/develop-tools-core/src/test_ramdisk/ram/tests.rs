@@ -16,6 +16,7 @@ struct FakeDisk {
     attach_gate: Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>,
     live_image: bool,
     raw_missing: bool,
+    absence_fails: bool,
     related_device_remains: bool,
     /// Memory free now, in MiB.
     capacity_mib: Option<u64>,
@@ -121,6 +122,13 @@ impl DiskOps for FakeDisk {
         mark(false)
     }
 
+    fn observe_unused_volume(&self, _: &Volume, _: &Path, _: Deadline) -> Result<(), String> {
+        if self.detach_fails {
+            return Err("test volume in use".into());
+        }
+        Ok(())
+    }
+
     fn release_volume(
         &self,
         _: &Volume,
@@ -171,6 +179,9 @@ impl DiskOps for FakeDisk {
     }
 
     fn raw_absent(&self, _: &str, _: Deadline) -> Result<bool, String> {
+        if self.absence_fails {
+            return Err("test disk observation failed".into());
+        }
         Ok(self.raw_missing || self.detached())
     }
 

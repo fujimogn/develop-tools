@@ -9,7 +9,7 @@ Supported targets:
 
 ## Install with the resolver
 
-The `resolve` script fetches the version pinned in the calling repository, verifies it, caches it and runs the requested binary. Commit `.develop-tools.json` at the repository root:
+The `resolve` script fetches the version pinned in the calling repository, verifies it, caches it and runs the requested binary. Commit `.config/develop-tools.json` relative to the repository root:
 
 ```json
 {
@@ -40,9 +40,9 @@ The resolver needs `curl`, `tar`, `jq` and `sha256sum` or `shasum`. In GitHub Ac
 
 | Binary | Purpose |
 |---|---|
-| `develop-docs-check` | Check local Markdown links, heading anchors and size limits in tracked, staged or ranged files. |
+| `develop-docs-check` | Check local Markdown links, heading anchors and size limits in tracked, staged or ranged files, and reject undeclared `.py` files. |
 | `check-staged-docs` | Warn about layout and size in staged `TODO.md` and `CHANGELOG.md`. Invalid public history references or unreadable inputs stop the commit. |
-| `check-staged-adr` | Check the structure of staged architecture decision records and their numbers against the ADR numbering contract in the staged `.develop-tools.json`. |
+| `check-staged-adr` | Check the structure of staged architecture decision records and their numbers against the ADR numbering contract in the staged `.config/develop-tools.json`. |
 | `inspect-adr` | Inspect all working-tree ADRs, including numbering, archives, the template and the README index. |
 | `run-heavy-check` | Serialize heavy checks for the current account while preserving payload arguments and standard input. |
 | `run-test-ramdisk` | Optionally run local macOS tests with RAM-backed scratch and fixture directories. |
@@ -147,7 +147,7 @@ The command reports template drift, missing README entries, duplicate or missing
 
 ## Version files
 
-`release` and `check-release-version` read the version files declared under `release.versionFiles` in `.develop-tools.json`. Each entry has a `path` relative to the repository root and a `kind`:
+`release` and `check-release-version` read the version files declared under `release.versionFiles` in `.config/develop-tools.json`. Each entry has a `path` relative to the repository root and a `kind`:
 
 ```json
 {

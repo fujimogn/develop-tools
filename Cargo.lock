@@ -115,7 +115,7 @@ dependencies = [
 
 [[package]]
 name = "ci-change-scope"
-version = "0.6.43"
+version = "0.7.0"
 dependencies = [
  "develop-tools-core",
  "libc",
@@ -175,14 +175,14 @@ checksum = "9e9de72ce2ad1f90dc62fa25f0f430ef85eb4b0d8fa0be4f30373bc40a21d28e"
 
 [[package]]
 name = "develop-adr"
-version = "0.6.43"
+version = "0.7.0"
 dependencies = [
  "sha2",
 ]
 
 [[package]]
 name = "develop-release"
-version = "0.6.43"
+version = "0.7.0"
 dependencies = [
  "develop-tools-core",
  "island-docs",
@@ -196,7 +196,7 @@ dependencies = [
 
 [[package]]
 name = "develop-staged"
-version = "0.6.43"
+version = "0.7.0"
 dependencies = [
  "develop-adr",
  "develop-tools-core",
@@ -208,7 +208,7 @@ dependencies = [
 
 [[package]]
 name = "develop-tools-core"
-version = "0.6.43"
+version = "0.7.0"
 dependencies = [
  "child-tree",
  "develop-tools-core",
@@ -224,7 +224,7 @@ dependencies = [
 
 [[package]]
 name = "develop-tsrs"
-version = "0.6.43"
+version = "0.7.0"
 dependencies = [
  "develop-tools-core",
  "island-secrets",
@@ -360,7 +360,7 @@ dependencies = [
 
 [[package]]
 name = "island-docs"
-version = "0.6.43"
+version = "0.7.0"
 dependencies = [
  "develop-tools-core",
  "regex",
@@ -372,7 +372,7 @@ dependencies = [
 
 [[package]]
 name = "island-llm"
-version = "0.6.43"
+version = "0.7.0"
 dependencies = [
  "island-secrets",
  "serde",
@@ -384,7 +384,7 @@ dependencies = [
 
 [[package]]
 name = "island-secrets"
-version = "0.6.43"
+version = "0.7.0"
 dependencies = [
  "develop-tools-core",
  "getrandom 0.4.4",

@@ -169,6 +169,12 @@ fn origin(repo: &Path) -> Result<String> {
     Ok(format!("{owner}/{name}"))
 }
 
+fn read_manifest(repo: &Path) -> Result<Vec<u8>> {
+    let path = develop_tools_core::develop_tools_manifest::locate(repo)?
+        .ok_or("release declaration unavailable")?;
+    fs::read(repo.join(path)).map_err(|error| format!("release declaration unavailable: {error}"))
+}
+
 fn validate_repo(repo: &Path) -> Result<()> {
     if git(repo, &["rev-parse", "--is-shallow-repository"])? == "true" {
         return Err("shallow history".into());
@@ -176,8 +182,7 @@ fn validate_repo(repo: &Path) -> Result<()> {
     if !git(repo, &["status", "--porcelain", "--", "CHANGELOG.md"])?.is_empty() {
         return Err("dirty CHANGELOG.md".into());
     }
-    let manifest = fs::read(repo.join(".config/develop-tools.json"))
-        .map_err(|error| format!("release declaration unavailable: {error}"))?;
+    let manifest = read_manifest(repo)?;
     let value: serde_json::Value = serde_json::from_slice(&manifest)
         .map_err(|error| format!("release declaration invalid: {error}"))?;
     let versions = value["release"]["versionFiles"]
@@ -800,8 +805,7 @@ fn plan(options: &Options) -> Result<(Plan, Vec<Item>, Vec<u8>)> {
             resolution_reason: None,
         });
     }
-    let manifest =
-        fs::read(repo.join(".config/develop-tools.json")).map_err(|error| error.to_string())?;
+    let manifest = read_manifest(repo)?;
     let mut releases_sorted: Vec<_> = releases.iter().cloned().collect();
     releases_sorted.sort();
     let hash_input = json!({

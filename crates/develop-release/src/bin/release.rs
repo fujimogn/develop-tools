@@ -80,8 +80,7 @@ fn run() -> Result<(), CheckError> {
     }
     let root = develop_release::current_repo_root()?
         .ok_or_else(|| "Git repo の外では release を実行できません".to_owned())?;
-    let integration_branch =
-        release_integration_branch(&root)?.unwrap_or_else(|| RELEASE_BRANCH.to_owned());
+    let integration_branch = release_integration_branch(&root)?;
 
     let branch = git(&root, &["symbolic-ref", "--quiet", "--short", "HEAD"])?;
     if branch != integration_branch {
@@ -105,7 +104,7 @@ fn run() -> Result<(), CheckError> {
     })?;
 
     // **宣言した全 OS の検査が緑の HEAD にだけ版を打つ。** platforms が無ければ gh を呼ばない。
-    let verified_mini = preflight::verify_platforms(&root)?;
+    let verified_platforms = preflight::verify_platforms(&root)?;
 
     let versions = VersionFiles::load(&root)?;
     let current = versions.current();
@@ -141,9 +140,9 @@ fn run() -> Result<(), CheckError> {
             .into());
     }
 
-    if let Some(mini) = &verified_mini {
+    if let Some(verified) = &verified_platforms {
         let branch = git(&root, &["symbolic-ref", "--quiet", "--short", "HEAD"])?;
-        if branch != integration_branch || git(&root, &["rev-parse", "HEAD"])? != mini.sha() {
+        if branch != integration_branch || git(&root, &["rev-parse", "HEAD"])? != verified.sha() {
             return Err(CheckError::invalid(
                 "検査済みの SHA から現在の HEAD が移動しました。release check をやり直してください",
             ));
@@ -163,7 +162,7 @@ fn run() -> Result<(), CheckError> {
     let mut add = vec!["add"];
     add.extend(written.iter().map(String::as_str));
     git(&root, &add)?;
-    let expected_tree = if verified_mini.is_some() {
+    let expected_tree = if verified_platforms.is_some() {
         let excludes: Vec<_> = written
             .iter()
             .map(|path| format!(":(exclude,literal){path}"))
@@ -181,13 +180,13 @@ fn run() -> Result<(), CheckError> {
     };
     git(&root, &["commit", "-m", &format!("🔖 {tag}")])?;
     let released = git(&root, &["rev-parse", "HEAD"])?;
-    if let (Some(mini), Some(expected_tree)) = (&verified_mini, expected_tree) {
+    if let (Some(verified), Some(expected_tree)) = (&verified_platforms, expected_tree) {
         let ancestry = git(&root, &["rev-list", "--parents", "-n", "1", &released])?;
         let tree = git(&root, &["rev-parse", &format!("{released}^{{tree}}")])?;
-        if ancestry != format!("{released} {}", mini.sha()) || tree != expected_tree {
+        if ancestry != format!("{released} {}", verified.sha()) || tree != expected_tree {
             return Err(CheckError::invalid(format!(
                 "版上げ commit {released} の親または差分が、検査済み SHA {} と予定した版上げに一致しません。公開先 branch と tag は更新していません",
-                mini.sha()
+                verified.sha()
             )));
         }
     }
@@ -242,7 +241,7 @@ fn run() -> Result<(), CheckError> {
         println!("\n本文: {source}");
         if matches!(source, release_notes::BodySource::Fallback(_)) {
             println!(
-                "  環境側の設定の欄は release check で確かめられます。欠けていれば環境側の bin/install-tools で書き直してください"
+                "  設定が原因の場合は release check で ~/.config/develop-tools/llm.json の場所と不足している欄を確認してください"
             );
         }
         println!("\n{text}");

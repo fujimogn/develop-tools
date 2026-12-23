@@ -216,9 +216,7 @@ fn check_directory(directory: &Path) -> Result<(), String> {
         ));
     }
     for (output, (source, expected, is_pair)) in &planned {
-        if *is_pair {
-            validate_output(output)?;
-        }
+        validate_output(output)?;
         match fs::read(output) {
             Ok(actual) if actual == expected.as_bytes() => {}
             Ok(_) => {

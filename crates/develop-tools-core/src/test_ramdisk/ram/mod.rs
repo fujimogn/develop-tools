@@ -82,6 +82,13 @@ pub(in crate::test_ramdisk) trait DiskOps {
         deadline: Deadline,
         mark: &mut Mutation<'_>,
     ) -> Result<(), String>;
+    /// Observe whether an attached volume can be detached, without modifying it.
+    fn observe_unused_volume(
+        &self,
+        volume: &Volume,
+        path: &Path,
+        deadline: Deadline,
+    ) -> Result<(), String>;
     fn release_volume(
         &self,
         volume: &Volume,

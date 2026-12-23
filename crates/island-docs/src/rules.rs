@@ -22,6 +22,8 @@ pub enum Rule {
     RetiredTerm,
     /// 本文の path と `bin/` のコマンドの実在（[`crate::path_refs`]）。
     PathReference,
+    /// 宣言の無い Python（[`crate::python`]）。
+    Python,
 }
 
 impl Rule {
@@ -40,6 +42,7 @@ impl Rule {
             Self::Emoji => "emoji",
             Self::RetiredTerm => "retired-term",
             Self::PathReference => "path",
+            Self::Python => "python",
         }
     }
 }
@@ -108,7 +111,7 @@ impl Profile {
     }
 
     pub fn includes(self, rule: Rule) -> bool {
-        self == Self::All || rule == Rule::Index
+        self == Self::All || matches!(rule, Rule::Index | Rule::Python)
     }
 
     pub fn script_references(self) -> bool {

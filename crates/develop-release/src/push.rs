@@ -47,8 +47,7 @@ where
     N: FnMut() -> Duration,
     S: FnMut(Duration),
 {
-    let integration = develop_tools_core::release_integration_branch(root)?
-        .ok_or("版固定 file から日常統合先を決められません")?;
+    let integration = develop_tools_core::release_integration_branch(root)?;
     let main_branch = develop_tools_core::RELEASE_BRANCH;
     let main_sha = rev_parse(root, &format!("refs/heads/{main_branch}"))?;
     let main_only = integration == main_branch;
@@ -276,7 +275,7 @@ fn cannot_read_ci(err: ListError) -> String {
 fn git_push(root: &Path, spec: &str) -> Result<(), String> {
     let refspec = format!("{spec}:{spec}");
     let output = develop_tools_core::git(root)
-        .args(["push", "origin", &refspec])
+        .args(["push", "--no-follow-tags", "origin", &refspec])
         .output()
         .map_err(|err| format!("git を起動できません: {err}"))?;
     if output.status.success() {

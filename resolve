@@ -154,13 +154,19 @@ finish() {
   fi
   exec "$cache_dir/$binary" "$@"
 }
+has_binaries() {
+  [ -s "$1/.binaries" ] || return 1
+  while IFS= read -r entry_name || [ -n "$entry_name" ]; do
+    [ -f "$1/$entry_name" ] && [ -x "$1/$entry_name" ] || return 1
+  done < "$1/.binaries"
+}
 ready() {
+  [ -f "$marker" ] && [ "$(cat "$marker")" = "$expected" ] || return 1
   if [ "$bin_dir" -eq 1 ]; then
-    [ -d "$cache_dir" ] || return 1
+    has_binaries "$cache_dir"
   else
-    [ -x "$cache_dir/$binary" ] || return 1
+    [ -x "$cache_dir/$binary" ]
   fi
-  [ -f "$marker" ] && [ "$(cat "$marker")" = "$expected" ]
 }
 if ready; then
   write_index
@@ -182,8 +188,10 @@ stale_lock() {
   if [ -f "$lock/pid" ]; then
     owner=$(cat "$lock/pid" 2>/dev/null) || return 1
     case "$owner" in ''|*[!0-9]*) old_empty_dir "$lock"; return ;; esac
-    ! kill -0 "$owner" 2>/dev/null
-    return
+    kill -0 "$owner" 2>/dev/null || return 0
+    # kill -0 also succeeds for an exited child that its parent has yet to reap.
+    owner_state=$(LC_ALL=C ps -o stat= -p "$owner" 2>/dev/null) || return 1
+    case "$owner_state" in Z*) return 0 ;; *) return 1 ;; esac
   fi
   old_empty_dir "$lock"
 }
@@ -223,7 +231,7 @@ tmp=$(mktemp -d "$cache_base/.resolve.XXXXXXXX") || {
 cleanup() {
   for directory in "$tmp/extract" "$tmp/old-cache"; do
     if [ -d "$directory" ]; then
-      rm -f "$directory/.sha256"
+      rm -f "$directory/.sha256" "$directory/.binaries"
       for entry in "$directory"/*; do
         [ -e "$entry" ] && rm -f "$entry"
       done
@@ -307,13 +315,16 @@ if [ "$actual" != "$published" ] || [ "$actual" != "$expected" ]; then
 fi
 
 # Archive entries are flat binary names. This also keeps cleanup bounded to files.
-tar -tzf "$tmp/$asset" | awk '
+tar -tzf "$tmp/$asset" > "$tmp/binaries" || fail "asset の一覧を読めません: $asset"
+awk '
   /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/ { next }
   { invalid = 1 }
-  END { exit invalid }
-' || fail "asset の内容が不正です: $asset"
+  END { exit (invalid || NR == 0) }
+' "$tmp/binaries" || fail "asset の内容が不正です: $asset"
 mkdir "$tmp/extract" || fail '展開先を作れません'
 tar -xzf "$tmp/$asset" -C "$tmp/extract" || fail "展開できません: $asset"
+mv "$tmp/binaries" "$tmp/extract/.binaries" || fail 'binary の一覧を記録できません'
+has_binaries "$tmp/extract" || fail "asset に実行できない binary があります: $asset"
 if [ "$bin_dir" -eq 0 ]; then
   [ -x "$tmp/extract/$binary" ] || fail "asset に binary がありません: $binary"
 fi

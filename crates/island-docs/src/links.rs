@@ -15,7 +15,32 @@ use regex::Regex;
 use crate::constants::{
     EXTERNAL_SCHEME_PATTERN, HOST_PATH_PREFIXES, LINE_ANCHOR_PATTERN, MARKDOWN_EXTENSION,
 };
-use crate::markdown::{heading_anchors, link_targets};
+use crate::markdown::{explicit_anchors, heading_anchors, link_targets};
+use crate::rules::{Rule, RuleFinding};
+
+/// 同じ文書で重複する明示 anchor を、出現行とともに返す。
+pub(crate) fn duplicate_anchor_findings(
+    path: &str,
+    text: &str,
+) -> impl Iterator<Item = RuleFinding> {
+    explicit_anchors(text)
+        .into_iter()
+        .filter(|(_, lines)| lines.len() > 1)
+        .map(move |(anchor, lines)| {
+            let first = lines[0];
+            let lines = lines
+                .iter()
+                .map(usize::to_string)
+                .collect::<Vec<_>>()
+                .join(", ");
+            RuleFinding::new(
+                Rule::DuplicateAnchor,
+                path,
+                format!("明示 anchor {anchor:?} が重複しています（行: {lines}）"),
+            )
+            .at(first)
+        })
+}
 
 /// tracked の path 集合と、読む必要のある Markdown の本文。path は repo root からの `/` 区切り。
 #[derive(Debug, Default)]

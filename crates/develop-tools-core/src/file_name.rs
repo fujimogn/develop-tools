@@ -142,10 +142,9 @@ fn rules(document: &Value) -> Result<Vec<Rule<'_>>, String> {
                             .collect::<Result<_, String>>()
                     },
                 )?,
-                leading_dot: entry.get("leadingDot").map_or_else(
-                    || Ok(false),
-                    |option| option.as_bool().ok_or("leadingDot が真偽値ではありません"),
-                )?,
+                leading_dot: entry.get("leadingDot").map_or(Ok(false), |option| {
+                    option.as_bool().ok_or("leadingDot が真偽値ではありません")
+                })?,
             })
         })
         .collect()

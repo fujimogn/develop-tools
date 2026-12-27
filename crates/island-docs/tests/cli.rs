@@ -1089,6 +1089,45 @@ fn a_mode_is_required_and_modes_are_exclusive() {
 }
 
 #[test]
+fn duplicate_explicit_anchors_fail_with_each_line() {
+    let dir = island_repo(None);
+    write(
+        dir.path(),
+        "README.md",
+        concat!(
+            "# Index\n\n",
+            "<a id=\"target\"></a>\n",
+            "<div class=\"note\"\n  ID = 'target'></div>\n",
+            "<a name=\"target\"></a>\n\n",
+            "`<a id=\"target\"></a>`\n",
+            "<!-- <a id=\"target\"></a> -->\n",
+            "```html\n<a id=\"target\"></a>\n```\n",
+        ),
+    );
+    git(dir.path(), &["add", "."]);
+    let out = run(dir.path(), &["--tracked"]);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert_eq!(
+        stderr(&out),
+        "develop-docs-check: README.md:3: [duplicate-anchor] 明示 anchor \"target\" が重複しています（行: 3, 5, 6）\ndevelop-docs-check: 1 件の問題があります\n",
+    );
+}
+
+#[test]
+fn repeated_headings_keep_numbered_fragments_without_warning() {
+    let dir = island_repo(None);
+    write(
+        dir.path(),
+        "README.md",
+        "# Index\n\n[項目](#section-1)\n\n## Section\n\n## Section\n",
+    );
+    git(dir.path(), &["add", "."]);
+    let out = run(dir.path(), &["--tracked"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(stderr(&out), "");
+}
+
+#[test]
 fn tracked_checks_archive_link_depth_and_anchor() {
     let dir = island_repo(None);
     write(

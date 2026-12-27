@@ -333,12 +333,18 @@ fn evaluate_with_record_layout_kind(input: &Input, record_layout_kind: FindingKi
     let mut findings = Vec::new();
     let mut warnings = Vec::new();
     let mut sources = Vec::new();
+    let mut duplicate_anchors = Vec::new();
     for (path, text) in input.snapshot.markdown() {
         if !is_link_source(repo, path) {
             continue;
         }
         match text {
-            Ok(_) => sources.push(path),
+            Ok(text) => {
+                sources.push(path);
+                if touched(path) {
+                    duplicate_anchors.extend(links::duplicate_anchor_findings(path, text));
+                }
+            }
             Err(_) if touched(path) => findings.push(Finding::NotUtf8 {
                 path: path.to_owned(),
             }),
@@ -402,6 +408,7 @@ fn evaluate_with_record_layout_kind(input: &Input, record_layout_kind: FindingKi
         .into_iter()
         .flat_map(|rule| rule(input))
         .map(as_error)
+        .chain(duplicate_anchors.into_iter().map(as_error))
         .chain(records::diagnostics(input, record_layout_kind))
         .chain(
             after_records

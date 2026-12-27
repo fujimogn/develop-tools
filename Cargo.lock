@@ -86,9 +86,9 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
 name = "child-tree"
-version = "0.2.2"
+version = "0.2.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "502dfd2a77ffa14b8bfe13a1581e30153ee8c48f5af88eda5bd8adaf71ad8264"
+checksum = "1dff5f9624743f9722c41654ff62eaa733f94ed742def947357e63dab84a39d7"
 dependencies = [
  "child-tree-macos",
  "child-tree-windows",
@@ -97,25 +97,25 @@ dependencies = [
 
 [[package]]
 name = "child-tree-macos"
-version = "0.2.2"
+version = "0.2.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8ed194604c93e955ff94c55cf60fece5dc66c57c37ca967481190af7b17e84ed"
+checksum = "afe52ef6057708a16c35e9657f8b35449c8384b78a8ddfd58e5c11ecba015481"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "child-tree-windows"
-version = "0.2.2"
+version = "0.2.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5292643867b67ee8f11a7a480f0130c067f2d2b53f11cd9b1e530f7fd1b25429"
+checksum = "71a716d2e801d9b518d21f9d8f559a0a37c3075c59fe182e814b92875ce09cbd"
 dependencies = [
  "windows-sys 0.101.0",
 ]
 
 [[package]]
 name = "ci-change-scope"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "develop-tools-core",
  "libc",
@@ -175,14 +175,14 @@ checksum = "9e9de72ce2ad1f90dc62fa25f0f430ef85eb4b0d8fa0be4f30373bc40a21d28e"
 
 [[package]]
 name = "develop-adr"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "sha2",
 ]
 
 [[package]]
 name = "develop-release"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "develop-tools-core",
  "island-docs",
@@ -196,7 +196,7 @@ dependencies = [
 
 [[package]]
 name = "develop-staged"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "develop-adr",
  "develop-tools-core",
@@ -208,7 +208,7 @@ dependencies = [
 
 [[package]]
 name = "develop-tools-core"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "child-tree",
  "develop-tools-core",
@@ -224,7 +224,7 @@ dependencies = [
 
 [[package]]
 name = "develop-tsrs"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "develop-tools-core",
  "island-secrets",
@@ -360,7 +360,7 @@ dependencies = [
 
 [[package]]
 name = "island-docs"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "develop-tools-core",
  "regex",
@@ -372,7 +372,7 @@ dependencies = [
 
 [[package]]
 name = "island-llm"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "island-secrets",
  "serde",
@@ -384,7 +384,7 @@ dependencies = [
 
 [[package]]
 name = "island-secrets"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "develop-tools-core",
  "getrandom 0.4.4",
@@ -411,9 +411,9 @@ dependencies = [
 
 [[package]]
 name = "libc"
-version = "0.2.191"
+version = "0.2.192"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
+checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
 
 [[package]]
 name = "libyaml-rs"
@@ -475,9 +475,9 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
 name = "plist"
-version = "1.10.5"
+version = "1.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cb7a42747bbcc4374e6922a15040dccacf720e4ce48a77e668f7116b9aa19a0a"
+checksum = "24b7d8d5181a0c291c2d97c98490da4bc3bd8968c4826523d80f6f5b04e60a0e"
 dependencies = [
  "base64",
  "indexmap",
@@ -819,9 +819,9 @@ checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 
 [[package]]
 name = "ureq"
-version = "3.6.0"
+version = "3.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d14ef2a0a9a4a8ae4425f87bf7e33a29dcbb7ccfa382d5becaae62dca7e588a4"
+checksum = "b019e091c7f0b7d69ff216293c10bfaffc2073516b55ee4bb38e897fbed17559"
 dependencies = [
  "base64",
  "flate2",
@@ -836,9 +836,9 @@ dependencies = [
 
 [[package]]
 name = "ureq-proto"
-version = "0.7.2"
+version = "0.7.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cab9375d563e483ef4fa1268fbd7c0fefc0e39598920872e1e7eff4f05210b57"
+checksum = "c52bf72dd94070b2931265ffa590a5a6db92a6878e1795ce0c5591196edb0704"
 dependencies = [
  "base64",
  "http",

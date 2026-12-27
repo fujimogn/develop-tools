@@ -6,7 +6,7 @@
 //! 対象外（どの移設元も扱っていない）: setext 見出し（`===` 下線）、list / blockquote の中の fence、
 //! 複数行にまたがる code span と link。
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -313,8 +313,15 @@ fn title_end(after: &str) -> Option<usize> {
 static HEADING: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^ {0,3}#{1,6}[ \t]+(.+?)[ \t]*#*[ \t]*$").expect("heading regex")
 });
-static HTML_ANCHOR: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?i)<a\s+(?:id|name)=["']([^"']+)["'][^>]*>"#).expect("html anchor regex")
+static ANCHOR_ATTRIBUTE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)\s(?:id|name)\s*=").expect("anchor attribute prefix regex"));
+static HTML_OPENING_TAG: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?s)\\<|<!--.*?(?:-->|$)|<([a-zA-Z][\w:-]*)\b((?:[^"'<>]|"[^"]*"|'[^']*')*)>"#)
+        .expect("HTML opening tag regex")
+});
+static HTML_ATTRIBUTE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"\s+([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|[^\s>]+))?"#)
+        .expect("HTML attribute regex")
 });
 static HTML_TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<[^>]*>").expect("tag regex"));
 static CODE_SPAN: LazyLock<Regex> =
@@ -380,8 +387,61 @@ pub fn heading_anchors(text: &str) -> HashSet<String> {
                 anchors.insert(slug);
             }
         }
-        for captures in HTML_ANCHOR.captures_iter(line) {
-            anchors.insert(captures[1].to_owned());
+    }
+    anchors.extend(explicit_anchors(text).into_keys());
+    anchors
+}
+
+/// 明示 anchor の名前に、属性の出現行を対応させる。見出しの slug は含めない。
+pub(crate) fn explicit_anchors(text: &str) -> BTreeMap<String, Vec<usize>> {
+    let mut anchors = BTreeMap::<String, Vec<usize>>::new();
+    if !ANCHOR_ATTRIBUTE.is_match(text) {
+        return anchors;
+    }
+
+    let lines: Vec<&str> = text.lines().collect();
+    let mut visible = String::with_capacity(text.len());
+    for (line, fenced) in lines.iter().zip(fence_mask(&lines)) {
+        if !fenced {
+            if line.contains('`') {
+                visible.push_str(&strip_code_spans(line));
+            } else {
+                visible.push_str(line);
+            }
+        }
+        visible.push('\n');
+    }
+
+    let mut cursor = 0;
+    let mut line = 1;
+    for tag in HTML_OPENING_TAG.captures_iter(&visible) {
+        let (Some(element), Some(attributes)) = (tag.get(1), tag.get(2)) else {
+            continue;
+        };
+        let is_anchor = element.as_str().eq_ignore_ascii_case("a");
+        for attribute in HTML_ATTRIBUTE.captures_iter(attributes.as_str()) {
+            let key = attribute.get(1).expect("attribute name");
+            if !(key.as_str().eq_ignore_ascii_case("id")
+                || (is_anchor && key.as_str().eq_ignore_ascii_case("name")))
+            {
+                continue;
+            }
+            let Some(value) = attribute.get(2).or_else(|| attribute.get(3)) else {
+                continue;
+            };
+            if value.is_empty() {
+                continue;
+            }
+            let offset = attributes.start() + key.start();
+            line += visible.as_bytes()[cursor..offset]
+                .iter()
+                .filter(|&&byte| byte == b'\n')
+                .count();
+            cursor = offset;
+            anchors
+                .entry(value.as_str().to_owned())
+                .or_default()
+                .push(line);
         }
     }
     anchors

@@ -97,6 +97,27 @@ fn main() {
 
     if std::env::args_os()
         .nth(1)
+        .is_some_and(|a| a == "--detach-slot-child")
+    {
+        use std::os::unix::process::CommandExt;
+        let mut command = std::process::Command::new("/bin/cat");
+        // Keep the child alive on the fixture's input until the test closes it.
+        // spawn returns only after the child has left the worker's session.
+        unsafe {
+            command.pre_exec(|| {
+                if libc::setsid() < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        drop(develop_tools_core::heavy_check::supervisor::spawn(&mut command).unwrap());
+        println!("detached");
+        std::process::exit(1);
+    }
+
+    if std::env::args_os()
+        .nth(1)
         .is_some_and(|a| a == "--cli-fixture")
     {
         let mut args = std::env::args_os().skip(2);

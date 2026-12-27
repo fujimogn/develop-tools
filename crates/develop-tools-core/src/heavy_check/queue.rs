@@ -23,8 +23,8 @@ pub struct Ticket {
     number: u64,
     pending: bool,
 }
-/// Dropping this handle closes the execution lock. No explicit unlock is sent:
-/// explicitly inherited duplicates must continue to hold the same description.
+/// Dropping this handle closes only its descriptor. The family supervisor
+/// releases the shared lock after confirming that the worker group has stopped.
 pub struct Slot(File);
 impl Slot {
     pub fn file(&self) -> &File {
@@ -241,7 +241,7 @@ impl Drop for Guard<'_> {
         let _ = lock(self.0, libc::LOCK_UN);
     }
 }
-fn lock(file: &File, flags: i32) -> io::Result<()> {
+pub(super) fn lock(file: &impl AsRawFd, flags: i32) -> io::Result<()> {
     loop {
         if unsafe { libc::flock(file.as_raw_fd(), flags) } == 0 {
             return Ok(());

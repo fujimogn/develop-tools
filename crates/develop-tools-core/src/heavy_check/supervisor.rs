@@ -2,7 +2,7 @@
 //! Workers never change groups. A slot is inherited by the payload family, so
 //! killing this supervisor alone cannot release a live descendant's lock.
 use super::Clock;
-use super::queue::RETRY_INTERVAL;
+use super::queue::{RETRY_INTERVAL, lock};
 use crate::process::{group, signal};
 use std::io::{self, Read, Write};
 #[cfg(target_os = "linux")]
@@ -577,6 +577,10 @@ impl Family {
         if self.slot.is_none() {
             self.slot = self.receiver.receive()?;
         }
+        self.check_group_stopped()
+    }
+
+    fn check_group_stopped(&mut self) -> io::Result<bool> {
         #[cfg(target_os = "linux")]
         reap_adopted_children(self.group)?;
         if let Some(worker) = &self.worker {
@@ -603,7 +607,18 @@ impl Family {
             self.worker.take().expect("owned worker").wait()?;
         }
         if group::stopped(self.group)? {
-            self.slot.take();
+            // The worker sends before spawning the payload. A transfer may
+            // have arrived between the first poll and the group stopping.
+            if self.slot.is_none() {
+                self.slot = self.receiver.receive()?;
+            }
+            // Release the shared lock even if a process outside the group
+            // inherited a descriptor. Closing ours must proceed on failure.
+            if let Some(slot) = self.slot.take()
+                && let Err(error) = lock(&slot, libc::LOCK_UN)
+            {
+                eprintln!("run-heavy-check: slot unlock failed after group stopped: {error}");
+            }
             Ok(true)
         } else {
             Ok(false)
@@ -808,6 +823,68 @@ mod tests {
 
     use crate::process::group::observer;
     use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn slot_sent_after_the_first_poll_is_unlocked() {
+        use std::process::Stdio;
+
+        let slot = tempfile::NamedTempFile::new().unwrap();
+        let probe = slot.reopen().unwrap();
+        lock(slot.as_file(), libc::LOCK_EX | libc::LOCK_NB).unwrap();
+        let (receiver, sender) = slot_channel().unwrap();
+        let mut command = Command::new("/bin/cat");
+        command.stdin(Stdio::piped()).process_group(0);
+        let child = spawn(&mut command).unwrap();
+        let mut family = Family::new(child, receiver).unwrap();
+
+        // Model the supervisor being descheduled just after its empty poll.
+        assert!(family.receiver.receive().unwrap().is_none());
+        sender.send(slot.as_file()).unwrap();
+        drop(sender);
+        let worker = family.worker.as_mut().unwrap();
+        drop(worker.stdin.take());
+        let mut status = unsafe { std::mem::zeroed() };
+        assert_eq!(
+            unsafe {
+                libc::waitid(
+                    libc::P_PID,
+                    worker.id(),
+                    &mut status,
+                    libc::WEXITED | libc::WNOWAIT,
+                )
+            },
+            0
+        );
+
+        assert!(family.check_group_stopped().unwrap());
+        lock(&probe, libc::LOCK_EX | libc::LOCK_NB).expect("late slot should be unlocked");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn unlock_failure_preserves_the_worker_exit() {
+        let (receiver, sender) = slot_channel().unwrap();
+        // Darwin rejects flock on live sockets with ENOTSUP. This uses a
+        // safely owned descriptor to exercise cleanup after a failed unlock.
+        let (invalid_slot, _peer) = UnixStream::pair().unwrap();
+        let invalid_slot = OwnedFd::from(invalid_slot);
+        assert_eq!(
+            lock(&invalid_slot, libc::LOCK_UN)
+                .unwrap_err()
+                .raw_os_error(),
+            Some(libc::ENOTSUP)
+        );
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "exit 0"]).process_group(0);
+        let child = spawn(&mut command).unwrap();
+        let mut family = Family::new(child, receiver).unwrap();
+        family.slot = Some(invalid_slot);
+        drop(sender);
+        let clock = super::super::MonotonicClock::default();
+
+        assert_eq!(family.wait(&clock, Duration::from_secs(1)).unwrap(), 0);
+        assert!(family.slot.is_none());
+    }
 
     #[test]
     fn a_finished_family_cannot_signal_its_old_group() {

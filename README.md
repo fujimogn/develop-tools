@@ -40,7 +40,7 @@ The resolver needs `curl`, `tar`, `jq` and `sha256sum` or `shasum`. In GitHub Ac
 
 | Binary | Purpose |
 |---|---|
-| `develop-docs-check` | Check local Markdown links, heading anchors and size limits in tracked, staged or ranged files, and reject undeclared `.py` files. |
+| `develop-docs-check` | Check local Markdown links, anchors and size limits, and reject undeclared `.py` files. Duplicate explicit HTML anchors fail the check and report every occurrence line. |
 | `check-staged-docs` | Warn about layout and size in staged `TODO.md` and `CHANGELOG.md`. Invalid public history references or unreadable inputs stop the commit. |
 | `check-staged-adr` | Check the structure of staged architecture decision records and their numbers against the ADR numbering contract in the staged `.config/develop-tools.json`. |
 | `inspect-adr` | Inspect all working-tree ADRs, including numbering, archives, the template and the README index. |
@@ -343,6 +343,7 @@ local の payload 75 は 1 に写し、signal は 128+signal とする。状態�
 安全な状態を用意できるホストで、正規の保持中 slot FD を検証できた場合は、元の枠を使う。
 stderr に `run-heavy-check: reused inherited slot` を出し、`acquired` に `reused: true` を記録する。
 継承の印があり FD を検証できなければ、理由を stderr に出して FIFO 登録前に exit 75 を返す。
+枠内で起動した tmux やエージェントの窓などの常駐プロセスは `DEVELOP_HEAVY_CHECK_SLOT_FD` を引き継ぎ、枠の解放後は配下の `run-heavy-check` が exit 75 で拒否される。常駐プロセスを起動するときはこの変数を外す。
 
 stderr に `queued ticket=N`、待機中30秒ごとの `still waiting after Ns; head ticket=N`、
 `acquired after Ns`、`completed after Ns; exit=N`、または
@@ -363,7 +364,10 @@ caller はこの open description を計測専用にし、wrapper は nonblockin
 ホストの枠の占有を数えるときは `reused: true` を除く。隔離実行のログは隔離 HOME の中に置く。
 現行ファイルは 4 MiB を目安に `wait.jsonl.1` へ回し、直前の世代まで残す。
 
-standalone は専用 group を監督し、helper が slot FD を閉じても監督側が子孫終了まで slot を保持する。
+standalone は専用 group を監督し、helper が slot FD を閉じても監督対象 group の子孫がすべて終了するまで枠を保持する。
+監督は group の停止確認後に枠を解放する。group を抜けたプロセスが FD を持っていても解放を待たせない。
+解放前に監督だけが SIGKILL された場合は、継承 FD を持つプロセスがすべて終わるまで枠が残る。
+取り消し時に nextest が別 group で動かす試験が 5 秒の猶予（`SIGNAL_GRACE`）で止まらなければ、次の検査と重なりうる。
 有効な継承 slot では再入ticketを作らず、正規の外側 supervisor の control handshake でも起動できる。
 外側監督方式の最終 group 停止・cleanup はその supervisor の責務とする。
 通常終了・INT/TERM/HUP の終了経路で foreground を復元する。SIGTSTP/SIGTTIN の検知、

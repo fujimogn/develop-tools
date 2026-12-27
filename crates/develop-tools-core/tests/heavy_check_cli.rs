@@ -747,6 +747,64 @@ fn wait_for_child(child: &mut std::process::Child) -> Option<std::process::ExitS
 }
 
 #[test]
+fn completed_family_releases_slot_while_detached_child_is_alive() {
+    use std::io::{Read, Write};
+    use std::net::Shutdown;
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::UnixStream;
+    use std::time::Duration;
+
+    let home = support::fixture();
+    let (mut peer, payload) = UnixStream::pair().unwrap();
+    peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let mut command = fixture_cli(home.path(), false);
+    command
+        .arg("--")
+        .arg(support::harness_executable())
+        .arg("--detach-slot-child")
+        .stdin(OwnedFd::from(payload.try_clone().unwrap()))
+        .stdout(OwnedFd::from(payload));
+    let mut first = supervisor::spawn(&mut command).unwrap();
+    drop(command);
+
+    let mut ready = [0; b"detached\n".len()];
+    peer.read_exact(&mut ready).expect("detached child ready");
+    assert_eq!(&ready, b"detached\n");
+    assert_eq!(
+        wait_for_child(&mut first).and_then(|status| status.code()),
+        Some(1),
+        "first run must finish while the detached child is still waiting for input"
+    );
+
+    let mut next =
+        supervisor::spawn(fixture_cli(home.path(), false).args(["--", "/usr/bin/true"])).unwrap();
+    let finish_while_detached = wait_for_child(&mut next);
+
+    peer.write_all(b"alive\n").unwrap();
+    let mut echo = [0; b"alive\n".len()];
+    peer.read_exact(&mut echo)
+        .expect("detached child still alive");
+    assert_eq!(&echo, b"alive\n");
+    peer.shutdown(Shutdown::Write).unwrap();
+    assert_eq!(
+        peer.read(&mut echo).unwrap(),
+        0,
+        "detached child closed its side"
+    );
+
+    // Reap the waiter on the failing path too, now that the child holding the
+    // descriptor has exited. This cleanup cannot turn a late acquisition green.
+    if finish_while_detached.is_none() && wait_for_child(&mut next).is_none() {
+        next.kill().unwrap();
+        next.wait().unwrap();
+    }
+    assert!(
+        finish_while_detached.is_some_and(|status| status.success()),
+        "second run did not acquire the slot before the detached child was released"
+    );
+}
+
+#[test]
 fn heartbeat_is_stderr_only_and_stops_on_acquire() {
     let home = support::fixture();
     let source = support::Source {

@@ -211,6 +211,16 @@ fn valid_inherited_slot_does_not_enqueue() {
         });
     }
     assert_eq!(run(child).0, 0);
+    let probe = File::open(home.join(state::STATE_RELATIVE).join("slot.lock")).unwrap();
+    assert_eq!(
+        unsafe { libc::flock(probe.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
+        -1,
+        "the nested run released the outer slot"
+    );
+    assert_eq!(
+        std::io::Error::last_os_error().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
     assert_eq!(
         fs::read(sequence).unwrap(),
         before,

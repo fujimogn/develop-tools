@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-28
+
+### Changed
+
+- `develop-docs-check` now fails when the same explicit HTML anchor is defined more than once in a Markdown file. The error lists every occurrence line. Keep one definition per anchor to pass the check.
+- Update the pinned Rust toolchain to 1.101.0.
+- Update `child-tree` and its platform crates from 0.2.2 to 0.2.6, `libc` to 0.2.192, `plist` to 1.11.0, `ureq` to 3.6.1, and `ureq-proto` to 0.7.3.
+- Update the Nextest installer pin to `taiki-e/install-action` v2.91.10 in the test and release workflows and generated Rust CI.
+
+### Fixed
+
+- On Unix, `run-heavy-check` releases its slot when the supervised process group has stopped, even if a daemon left the group and still holds an inherited descriptor. Nested checks inside the group still reuse the slot. Unset `DEVELOP_HEAVY_CHECK_SLOT_FD` when starting a daemon that will run checks after the slot has been released.
+
 ## [0.7.0] - 2026-12-22
 
 ### Added

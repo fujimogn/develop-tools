@@ -11,6 +11,7 @@ pub enum Rule {
     DocsLayout,
     DocsName,
     Heading,
+    DuplicateAnchor,
     Index,
     Adr,
     OpenSpec,
@@ -33,6 +34,7 @@ impl Rule {
             Self::DocsLayout => "docs-layout",
             Self::DocsName => "docs-name",
             Self::Heading => "h1",
+            Self::DuplicateAnchor => "duplicate-anchor",
             Self::Index => "index",
             Self::Adr => "adr",
             Self::OpenSpec => "openspec",
@@ -111,7 +113,7 @@ impl Profile {
     }
 
     pub fn includes(self, rule: Rule) -> bool {
-        self == Self::All || matches!(rule, Rule::Index | Rule::Python)
+        self == Self::All || matches!(rule, Rule::Index | Rule::Python | Rule::DuplicateAnchor)
     }
 
     pub fn script_references(self) -> bool {

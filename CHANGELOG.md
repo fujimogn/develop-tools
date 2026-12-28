@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-28
+
+### Changed
+
+- Update the Nextest installer to `taiki-e/install-action` v2.91.11 in the test and release workflows and generated Rust CI. This installer release only updates the latest-version entries for tombi, release-plz, mise, and d2. The Nextest pin stays at 0.9.154.
+- Refresh the generated-workflow test fixtures to match Develop Tools Action v0.3.14.
+
 ## [0.8.0] - 2026-12-28
 
 ### Changed
